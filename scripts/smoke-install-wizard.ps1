@@ -41,7 +41,7 @@ $report = [ordered]@{ scenario = 'non-silent NSIS control-driven wizard on dispo
   status = 'failed'; passed = $false; installerSha256 = $InstallerSha256.ToLowerInvariant(); expectedVersion = $ExpectedVersion;
   runner = $env:RUNNER_NAME; sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId; windows = [Environment]::OSVersion.VersionString; powershell = $PSVersionTable.PSVersion.ToString();
   installed = $false; installWizardCompleted = $false; shortcutsVerified = $false; hiddenStartup = $false; uninstallWizardCompleted = $false;
-  appDataMarkerPreserved = $false; visualReviewPerformed = $false; pages = @(); actions = @();
+  appDataMarkerPreserved = $false; visualReviewPerformed = $false; visualCaptureComplete = $false; pages = @(); actions = @();
   boundaries = @('No keyboard, mouse, foreground activation or user desktop capture is used.',
     'The current-user argument fixes installation mode; the mode selector is not tested.',
     'Uninstallation uses the NSIS in-place _? argument; self-copy bootstrap is not tested.',
@@ -138,14 +138,29 @@ public static class PanLiteWizardNative {
   }
   public static void Uncheck(long handle,int expectedPid) { UIntPtr result; if(!Owned(handle,expectedPid)||SendMessageTimeoutW(new IntPtr(handle),0x00F1,UIntPtr.Zero,IntPtr.Zero,3,2000,out result)==IntPtr.Zero)throw new InvalidOperationException("Run checkbox could not be cleared"); }
   public static int Checked(long handle,int expectedPid) { UIntPtr result; if(!Owned(handle,expectedPid)||SendMessageTimeoutW(new IntPtr(handle),0x00F0,UIntPtr.Zero,IntPtr.Zero,3,2000,out result)==IntPtr.Zero)throw new InvalidOperationException("Checkbox state could not be read"); return (int)result.ToUInt64(); }
+  // PrintWindow can report success without painting the bitmap. Check every
+  // RGB byte, not a few sample pixels; a nonblank image still needs human review.
+  public static string CaptureQuality(Bitmap image) {
+    var data=image.LockBits(new Rectangle(0,0,image.Width,image.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+    try {
+      var row=new byte[image.Width*4];
+      for(int y=0;y<image.Height;y++) {
+        Marshal.Copy(IntPtr.Add(data.Scan0,y*data.Stride),row,0,row.Length);
+        for(int x=0;x<row.Length;x+=4)if(row[x]!=0||row[x+1]!=0||row[x+2]!=0)return "captured-not-visually-reviewed";
+      }
+      return "blank-capture";
+    } finally {image.UnlockBits(data);}
+  }
   public static string Capture(long handle,int expectedPid,string file) {
     if(!Owned(handle,expectedPid))return "ownership-changed";
     try {
     var work=Task.Run(()=>{Rect rect; if(!GetWindowRect(new IntPtr(handle),out rect))return "no-geometry"; int width=rect.Right-rect.Left,height=rect.Bottom-rect.Top;
       if(width<10||height<10||width>4000||height>4000)return "unsupported-geometry";
-      using(var image=new Bitmap(width,height,PixelFormat.Format32bppArgb))using(var graphics=Graphics.FromImage(image)) {IntPtr dc=graphics.GetHdc(); bool ok;
-        try {ok=PrintWindow(new IntPtr(handle),dc,2);}finally{graphics.ReleaseHdc(dc);}if(!ok)return "printwindow-failed";
-        image.Save(file,ImageFormat.Png);return "captured-not-visually-reviewed";}});
+      using(var image=new Bitmap(width,height,PixelFormat.Format32bppArgb)) {bool ok;
+        using(var graphics=Graphics.FromImage(image)) {IntPtr dc=graphics.GetHdc();
+          try {ok=PrintWindow(new IntPtr(handle),dc,2);}finally{graphics.ReleaseHdc(dc);}}
+        if(!ok)return "printwindow-failed";
+        image.Save(file,ImageFormat.Png);return CaptureQuality(image);}});
     return work.Wait(2500)?work.Result:"printwindow-timeout";
     } catch { return "capture-failed"; }
   }
@@ -176,7 +191,8 @@ function Save-Page($Page, [Diagnostics.Process]$Process, [string]$Phase) {
   $evidence = [ordered]@{ at=[DateTime]::UtcNow.ToString('o'); phase=$Phase; pid=$Process.Id; window=$Page.Window; controls=$Page.Controls }
   $evidence | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $reports ($name + '.json')) -Encoding utf8
   $capture = [PanLiteWizardNative]::Capture($Page.Window.Handle, $Process.Id, (Join-Path $reports ($name + '.png')))
-  $report.pages += [ordered]@{ phase=$Phase; evidence=($name + '.json'); capture=$capture }
+  $report.pages += [ordered]@{ phase=$Phase; evidence=($name + '.json'); capture=$capture; visualReviewable=($capture -eq 'captured-not-visually-reviewed') }
+  $report.visualCaptureComplete = ($report.pages.Count -eq 4 -and @($report.pages | Where-Object { -not $_.visualReviewable }).Count -eq 0)
 }
 function Wait-Exit([Diagnostics.Process]$Process, [int]$Seconds) {
   $deadline = $clock.Elapsed.TotalSeconds + $Seconds

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "generator": "ffmpeg 9.0.2-full_build-www.gyan.dev",
+  "source": "FFmpeg lavfi testsrc2; generated locally without external media",
+  "assets": [
+    {
+      "fileName": "video.webm",
+      "mimeType": "video/webm",
+      "codec": "vp8",
+      "profile": "0",
+      "pixelFormat": "yuv420p",
+      "width": 320,
+      "height": 180,
+      "frameRate": 15,
+      "frameCount": 30,
+      "durationSeconds": 2,
+      "bytes": 26509,
+      "sha256": "28a6d8305b806f41042003ae8b8b709e677f417f5b506dc32b9fd80dacaceb4b"
+    },
+    {
+      "fileName": "h264.mp4",
+      "mimeType": "video/mp4",
+      "codec": "h264",
+      "profile": "Constrained Baseline",
+      "pixelFormat": "yuv420p",
+      "width": 320,
+      "height": 180,
+      "frameRate": 15,
+      "frameCount": 30,
+      "durationSeconds": 2,
+      "bytes": 25804,
+      "sha256": "0377595c5bf218b13d8cc4fe441d3943c59302a967bb52b412527c9ae7b5bdfd"
+    }
+  ]
+}

@@ -125,6 +125,21 @@ describe('preview session lifecycle', () => {
 })
 
 describe('preview content and playback', () => {
+  it('ignores errors from a removed media element after another preview has loaded', async () => {
+    api.prepareFilePreview.mockResolvedValueOnce(result('old-video', 'video', { assetUrl: 'panlite-preview://session/old-video' }))
+      .mockResolvedValueOnce(result('new-audio', 'audio', { assetUrl: 'panlite-preview://session/new-audio' }))
+    const view = await render()
+    const oldVideo = view.get('video').element
+    Object.defineProperty(oldVideo, 'error', { value: { code: 4 } })
+    await view.setProps({ fileId: 'new-audio', fileName: 'new.wav' })
+    await flushPromises()
+    oldVideo.dispatchEvent(new Event('error'))
+    await flushPromises()
+    expect(view.find('audio').exists()).toBe(true)
+    expect(view.text()).not.toContain('无法解码')
+    expect(api.cleanupFilePreview).not.toHaveBeenCalledWith('new-audio')
+  })
+
   it('supports playback speed and unloads media before releasing the session', async () => {
     api.prepareFilePreview.mockResolvedValue(result('video', 'video', { assetUrl: 'panlite-preview://session/video', delivery: 'stream' }))
     const view = await render()
@@ -172,6 +187,55 @@ describe('preview content and playback', () => {
 
 
 describe('image viewing controls', () => {
+  it.each(['image', 'video'])('ignores the removed image error after a newer %s preview loads', async (kind) => {
+    api.prepareFilePreview.mockResolvedValueOnce(result('old-image', 'image', { assetUrl: 'panlite-preview://session/old-image' }))
+      .mockResolvedValueOnce(result('new-preview', kind, { assetUrl: 'panlite-preview://session/new-preview' }))
+    const view = await render()
+    const oldImage = view.get('img').element
+    await view.setProps({ fileId: 'new-file', fileName: kind === 'image' ? 'new.png' : 'new.mp4' })
+    await flushPromises()
+    oldImage.dispatchEvent(new Event('error'))
+    await flushPromises()
+    expect(view.find(kind === 'image' ? 'img' : 'video').exists()).toBe(true)
+    expect(view.text()).not.toContain('图片加载失败')
+    expect(api.cleanupFilePreview).not.toHaveBeenCalledWith('new-preview')
+  })
+
+  it('retains the current image dimensions when a removed image finishes loading', async () => {
+    api.prepareFilePreview.mockResolvedValueOnce(result('old-image', 'image', { assetUrl: 'panlite-preview://session/old-image' }))
+      .mockResolvedValueOnce(result('new-image', 'image', { assetUrl: 'panlite-preview://session/new-image' }))
+    const view = await render()
+    const oldImage = view.get('img').element
+    Object.defineProperties(oldImage, { naturalWidth: { value: 1600 }, naturalHeight: { value: 900 } })
+    await view.setProps({ fileId: 'new-file', fileName: 'new.png' })
+    await flushPromises()
+    const newImage = view.get('img').element
+    Object.defineProperties(newImage, { naturalWidth: { value: 400 }, naturalHeight: { value: 300 } })
+    await view.get('img').trigger('load')
+    oldImage.dispatchEvent(new Event('load'))
+    await view.findAll('.image-controls button').find(button => button.text() === '原始尺寸')!.trigger('click')
+    expect(view.get('img').attributes('style')).toContain('width: 400px')
+  })
+
+  it('releases a failed current image and retries with a fresh session', async () => {
+    api.prepareFilePreview.mockResolvedValueOnce(result('failed-image', 'image', { assetUrl: 'panlite-preview://session/failed-image' }))
+      .mockResolvedValueOnce(result('retried-image', 'image', { assetUrl: 'panlite-preview://session/retried-image' }))
+    const view = await render()
+    const failedImage = view.get('img').element
+    await view.get('img').trigger('error')
+    await flushPromises()
+    expect(view.text()).toContain('图片加载失败')
+    expect(view.find('img').exists()).toBe(false)
+    expect(api.cleanupFilePreview).toHaveBeenCalledWith('failed-image')
+    await view.findAll('button').find(button => button.text() === '重试')!.trigger('click')
+    await flushPromises()
+    expect(view.get('img').attributes('src')).toBe('panlite-preview://session/retried-image')
+    failedImage.dispatchEvent(new Event('error'))
+    await flushPromises()
+    expect(view.find('img').exists()).toBe(true)
+    expect(api.cleanupFilePreview).not.toHaveBeenCalledWith('retried-image')
+  })
+
   it('bounds zoom, restores fit and resets viewing state for a new file', async () => {
     api.prepareFilePreview.mockResolvedValue(result('image', 'image', { assetUrl: 'panlite-preview://session/image' }))
     const view = await render()

@@ -9,6 +9,7 @@
 3. 执行 `npm run check`、`npm run test:task-coverage`、`npm run security:audit`。任何失败都先处理并重跑对应门禁。
 4. 确认 CI 的 Windows 构建、测试、打包与产物归档结果，并保存日志。仅有本地构建不能替代干净 runner 的结果。
 5. 构建前运行 `node scripts/write-build-provenance.mjs release/build-provenance.json --require-clean`，构建与验收结束后用相同命令加 `--verify` 复核。报告包含提交、版本、锁文件哈希及正式源码文件哈希；不收录 `tmp/` 等用户临时文件。含未提交改动的本地构建只能作为候选验证，不满足干净提交发布门禁。
+6. 执行 `npm run test:preview`，检查固定 VP8/H.264 素材的真实解码、播放、拖动及断流恢复。Windows CI 在打包校验后运行该门禁，成功或失败时保存 `output/preview-smoke/run-*/` 中独立的输入、报告与错误记录。本地合成媒体检查不能代替真实网盘或所有编码格式验收。
 
 ## 2. 构建与核对产物
 

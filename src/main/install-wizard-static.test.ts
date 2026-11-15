@@ -59,3 +59,17 @@ it.runIf(process.platform === 'win32')('reports invalid control ownership withou
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout.trim()).toBe('invalid ownership rejected')
 }, 20000)
+
+it.runIf(process.platform === 'win32')('labels blank captures without accepting PrintWindow success as visual evidence', () => {
+  const command = `$ErrorActionPreference='Stop'; $tokens=$null; $errors=$null; $ast=[System.Management.Automation.Language.Parser]::ParseFile($env:PANLITE_WIZARD_AST_SOURCE,[ref]$tokens,[ref]$errors); $add=$ast.FindAll({param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Add-Type'},$true)|Select-Object -First 1; $code=$add.CommandElements|Where-Object{$_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value.StartsWith('using System;')}|Select-Object -First 1; Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition $code.Value; $bitmap=New-Object System.Drawing.Bitmap(503,390); try { $unpainted=[PanLiteWizardNative]::CaptureQuality($bitmap); $bitmap.SetPixel(0,0,[System.Drawing.Color]::Black); $black=[PanLiteWizardNative]::CaptureQuality($bitmap); $bitmap.SetPixel(502,389,[System.Drawing.Color]::White); $lastPixel=[PanLiteWizardNative]::CaptureQuality($bitmap); [ordered]@{unpainted=$unpainted; black=$black; lastPixel=$lastPixel; scriptExecuted=$false; windowMethodsInvoked=$false} | ConvertTo-Json -Compress } finally {$bitmap.Dispose()}`
+  const shell = path.join(process.env.SystemRoot || 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', command], {
+    env: { ...process.env, PANLITE_WIZARD_AST_SOURCE: file }, windowsHide: true, encoding: 'utf8', timeout: 15000,
+  })
+  expect(result.status, result.stderr).toBe(0)
+  expect(JSON.parse(result.stdout.replace(/^\uFEFF/, '').trim())).toEqual({ unpainted: 'blank-capture', black: 'blank-capture', lastPixel: 'captured-not-visually-reviewed', scriptExecuted: false, windowMethodsInvoked: false })
+  expect(source).toContain('image.Save(file,ImageFormat.Png);return CaptureQuality(image)')
+  expect(source).toContain('visualReviewable=($capture -eq \'captured-not-visually-reviewed\')')
+  expect(source).toContain('visualCaptureComplete = $false')
+  expect(source).toContain('visualReviewPerformed = $false')
+}, 20000)

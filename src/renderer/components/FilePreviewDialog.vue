@@ -51,7 +51,7 @@
         </div>
 
         <div v-if="preview.kind === 'image'" ref="imageStage" class="media-stage image-stage" :class="{ 'image-fit': imageFit }">
-          <div class="image-canvas"><img v-if="safeAssetUrl" :key="preview.sessionId" :src="safeAssetUrl" :alt="preview.fileName" :style="imageStyle" @load="onImageLoad" @error="onAssetError(preview.sessionId)"></div>
+          <div class="image-canvas"><img v-if="safeAssetUrl" :key="preview.sessionId" ref="imageElement" :src="safeAssetUrl" :alt="preview.fileName" :style="imageStyle" @load="onImageLoad" @error="onAssetError"></div>
         </div>
 
         <div v-else-if="preview.kind === 'video'" class="media-stage">
@@ -184,6 +184,7 @@ const expanded = ref(false)
 const imageFit = ref(true)
 const imageScale = ref(1)
 const imageNaturalSize = ref({ width: 0, height: 0 })
+const imageElement = ref<HTMLImageElement | null>(null)
 const imageStage = ref<HTMLElement | null>(null)
 const archivePassword = ref(props.password || '')
 const isArchive = computed(() => detectFilePreviewType(props.fileName).kind === 'archive')
@@ -191,7 +192,8 @@ const imageStyle = computed(() => imageFit.value || !imageNaturalSize.value.widt
   ? {}
   : { width: `${imageNaturalSize.value.width * imageScale.value}px`, maxWidth: 'none', maxHeight: 'none' })
 function onImageLoad(event: Event): void {
-  const image = event.currentTarget as HTMLImageElement
+  const image = event.currentTarget as HTMLImageElement | null
+  if (!image || image !== imageElement.value || preview.value?.kind !== 'image') return
   imageNaturalSize.value = { width: image.naturalWidth, height: image.naturalHeight }
 }
 function setImageScale(value: number): void {
@@ -346,8 +348,9 @@ function applyPlaybackRate(): void {
   if (mediaElement.value) mediaElement.value.playbackRate = playbackRate.value
 }
 
-function onAssetError(sessionId: string): void {
-  if (preview.value?.sessionId !== sessionId) return
+function onAssetError(event: Event): void {
+  const image = event.currentTarget as HTMLImageElement | null
+  if (!image || image !== imageElement.value || preview.value?.kind !== 'image') return
   error.value = '图片加载失败，可能是网盘连接中断或图片格式不受支持，请重试。'
   void cleanupPreview()
 }

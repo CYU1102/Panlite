@@ -28,6 +28,7 @@
 | `npm run checksums` 与 SHA-256 复核 | 待填写 |
 | `npm run release:verify`（仅签名渠道） | 未签名发行填写“不适用”；选签名渠道时须有通过证据 |
 | 包内原生 SQLite 加载、启动和主界面检查 | 待填写 |
+| `npm run test:preview`（VP8/H.264 解码、拖动及断流恢复） | 待填写；独立证据位于 `output/preview-smoke/run-*/` |
 | `build-provenance.json` 的提交、锁文件、源码哈希及构建后 `--verify` | 待填写；含未提交改动只能记为本地候选 |
 
 ## 隔离环境安装与升级
@@ -38,7 +39,7 @@
 | --- | --- |
 | 自动静默安装及旧版合成数据升级/离线回滚；`install-smoke.json` 的 upgrade、rollback 和 `releaseUpgradeGatePassed` | 待填写；合成结果不能代替下方真实账号验收 |
 | 干净环境交互安装、桌面快捷方式、启动、关闭、卸载 | 待填写 |
-| 同次候选 `install-wizard` 控件流程、快捷方式目标、注册项删除及默认 APPDATA 合成标记保留 | 待填写 `wizard-report.json`；不代替模式选择、视觉审查或真实用户库 |
+| 同次候选 `install-wizard` 控件流程、快捷方式目标、注册项删除及默认 APPDATA 合成标记保留 | 待填写 `wizard-report.json`；检查各页 `visualReviewable` 及 `visualCaptureComplete`，`blank-capture` 不能计为有效截图；不代替模式选择、视觉审查或真实用户库 |
 | 旧版安装及测试账号数据准备；升级前备份用户数据目录 | 待填写 |
 | 安装候选版后账号、设置、任务、AI 数据与本地附件检查 | 待填写 |
 | 使用代表性真实测试账号执行读写、分享和跨网盘迁移 | 待填写 |

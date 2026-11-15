@@ -176,6 +176,8 @@ jobs:
       - run: node scripts/verify-package-content.mjs
       - run: node scripts/verify-packaged-native.cjs
       - run: node scripts/verify-packaged-imports.cjs
+      - name: Verify media preview decoding and recovery
+        run: npm run test:preview
       - name: Verify packaged benchmark preserves pending transfers
         run: node scripts/smoke-benchmark-queue.mjs
       - name: Download explicit previous-version baseline
@@ -221,4 +223,5 @@ jobs:
             release/latest.yml
             release/*.blockmap
             dist/reports/**
+            output/preview-smoke/run-*/**
           if-no-files-found: warn
