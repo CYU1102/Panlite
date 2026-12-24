@@ -19,13 +19,14 @@ let controller: AbortController | undefined
 const payload = Buffer.from('abcdefghi')
 const chunks: Buffer[] = []
 const progress: number[] = []
+let authPartCount = 0
 beforeEach(async () => {
   vi.spyOn(Date.prototype, 'toUTCString').mockReturnValue('Wed, 09 Sep 2026 00:00:00 GMT')
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'panlite-cookie-upload-'))
   filePath = path.join(directory, 'payload.txt')
   await fs.writeFile(filePath, payload)
   finishCode = 0; preFinish = false; hashFinish = false; etag = 'etag-fixture'; controller = undefined
-  chunks.length = 0; progress.length = 0
+  chunks.length = 0; progress.length = 0; authPartCount = 0
   network.fetch.mockReset().mockImplementation(async (url: string, init: RequestInit) => {
     const endpoint = new URL(url)
     const json = (value: unknown) => new Response(JSON.stringify(value))
@@ -41,7 +42,8 @@ beforeEach(async () => {
       // 22f10b4135503f785d11f4c9b90eb896c3aa78e5, never rendered web text.
       // The second newline is the OSS v1 empty Content-MD5 field.
       if (meta.startsWith('PUT')) {
-        const part = chunks.length + 1
+        // 支持顺序 PUT 时提前预取下一片签名，按签名请求序号校验字节级 OSS v1 契约
+        const part = ++authPartCount
         const rawReference = 'PUT\n\napplication/octet-stream\nWed, 09 Sep 2026 00:00:00 GMT\nx-oss-date:Wed, 09 Sep 2026 00:00:00 GMT\nx-oss-user-agent:aliyun-sdk-js/6.6.1 Chrome 98.0.4758.80 on Windows 10 64-bit\n/bucket/object?partNumber=PART&uploadId=upload-fixture'
         expect(Buffer.from(meta).equals(Buffer.from(rawReference.replace('PART', String(part))))).toBe(true)
       }

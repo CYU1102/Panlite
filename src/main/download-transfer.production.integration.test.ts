@@ -25,7 +25,7 @@ import { getDb, getTaskById, initDatabase, insertAccount, insertTask, setSetting
 import { downloadTransferFile, pauseTask } from './task-runner'
 import { ResumableSourceChangedError } from './resumable-download'
 
-const MiB = 1024 ** 2, LARGE_SIZE = 32 * MiB, CHUNK_SIZE = 8 * MiB
+const MiB = 1024 ** 2, LARGE_SIZE = 32 * MiB, CHUNK_SIZE = 4 * MiB
 let server: http.Server, origin: string, account: DriveAccount, originalFile: string, changedFile: string, source: string, originalHash: string
 let root: string, caseDirectory: string, sequence = 0, etag: string, rangeSupported: boolean, headOmitsLength: boolean, truncated: false | 'wrong-length' | 'disconnect'
 let requests: Array<{ method: string; range?: string; ifMatch?: string }>
