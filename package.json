@@ -107,6 +107,7 @@
   },
   "overrides": {
     "tar": "$tar",
+    "node-gyp": "^13.2.0",
     "cross-spawn": "^7.1.0",
     "app-builder-lib": {
       "plist": "5.0.1"
