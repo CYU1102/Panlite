@@ -1,21 +1,28 @@
 <template>
   <div class="dashboard">
     <!-- 页面头部 -->
-    <div class="page-header">
+    <div class="page-header pl-page-heading">
       <div class="header-left">
         <div class="header-icon">
           <BarChart3 :size="20" />
         </div>
         <div>
-          <h2>存储空间</h2>
-          <p class="header-desc">汇总账号容量，快速发现空间不足的网盘</p>
+          <h2>存储概览</h2>
+          <p class="header-desc">汇总多网盘账号容量，快速定位空间不足的账号</p>
         </div>
       </div>
-      <el-button type="primary" @click="loadQuota" :loading="loading">
-        <RefreshCw :size="14" style="margin-right: 4px" />
-        刷新
-      </el-button>
+      <div class="header-actions">
+        <el-button @click="$router.push('/storage-analysis')">
+          空间清理
+        </el-button>
+        <el-button type="primary" @click="loadQuota" :loading="loading">
+          <RefreshCw :size="14" style="margin-right: 4px" />
+          刷新
+        </el-button>
+      </div>
     </div>
+
+    <el-alert v-if="loadError" :title="`容量刷新失败：${loadError}`" type="error" :closable="false" show-icon />
 
     <!-- 加载状态 -->
     <div v-if="loading && !quotas.length" class="loading-state">
@@ -24,7 +31,7 @@
     </div>
 
     <!-- 空状态 -->
-    <div v-else-if="!loading && !quotas.length" class="empty-state">
+    <div v-else-if="!quotas.length && !loadError" class="empty-state">
       <div class="empty-icon">
         <HardDrive :size="48" />
       </div>
@@ -37,7 +44,7 @@
     </div>
 
     <!-- 总览卡片 -->
-    <div v-else class="overview-cards">
+    <div v-else-if="quotas.length" class="overview-cards">
       <div class="overview-card accounts-card" tabindex="0" role="group" :aria-label="`账户总数 ${quotas.length}`">
         <div class="overview-icon accounts-icon">
           <Users :size="20" />
@@ -70,7 +77,7 @@
       </div>
       <div
         class="overview-card percent-card"
-        :class="`is-${getQuotaState(overallPercent)}`"
+        :class="`is-${overallLevel.state}`"
         tabindex="0"
         role="group"
         :aria-label="`总体使用率 ${overallPercent}%`"
@@ -81,7 +88,7 @@
         <div class="overview-info">
           <span class="overview-value">{{ overallPercent }}%</span>
           <span class="overview-label">总体使用率</span>
-          <span class="overview-note">{{ getQuotaLabel(overallPercent) }}</span>
+          <span class="overview-note">{{ overallLevel.label }}</span>
         </div>
       </div>
     </div>
@@ -89,10 +96,10 @@
     <!-- 账户容量卡片列表 -->
     <div v-if="quotas.length" class="quota-grid">
       <div
-        v-for="item in quotas"
+        v-for="item in quotaRows"
         :key="item.accountId"
         class="quota-card"
-        :class="item.quota ? `is-${getQuotaState(getPercent(item.quota.used, item.quota.total))}` : 'is-unavailable'"
+        :class="item.quota ? `is-${item.level.state}` : 'is-unavailable'"
         tabindex="0"
         role="group"
         :aria-label="`${item.nickname} 的容量信息`"
@@ -108,9 +115,9 @@
           <span
             v-if="item.quota"
             class="quota-state"
-            :class="`is-${getQuotaState(getPercent(item.quota.used, item.quota.total))}`"
+            :class="`is-${item.level.state}`"
           >
-            {{ getQuotaLabel(getPercent(item.quota.used, item.quota.total)) }}
+            {{ item.level.label }}
           </span>
           <span v-else class="quota-state is-unavailable">查询不可用</span>
         </div>
@@ -119,14 +126,14 @@
         <div v-if="item.quota" class="quota-body">
           <div class="quota-meter-heading">
             <span>存储使用情况</span>
-            <strong :style="{ color: getProgressColor(getPercent(item.quota.used, item.quota.total)) }">
-              {{ getPercent(item.quota.used, item.quota.total) }}%
+            <strong :style="{ color: item.level.color }">
+              {{ item.percent }}%
             </strong>
           </div>
           <div class="quota-progress-wrap">
             <el-progress
-              :percentage="getPercent(item.quota.used, item.quota.total)"
-              :color="getProgressColor(getPercent(item.quota.used, item.quota.total))"
+              :percentage="item.percent"
+              :color="item.level.color"
               :stroke-width="10"
               :show-text="false"
             />
@@ -176,7 +183,7 @@
       </div>
       <div v-if="unsupportedCount > 0" class="stats-item stats-warning">
         <AlertCircle :size="14" />
-        <span>{{ unsupportedCount }} 个暂不支持</span>
+        <span>{{ unsupportedCount }} 个未获取容量</span>
       </div>
     </div>
   </div>
@@ -190,22 +197,16 @@ import {
   Cloud, HardDrive as HardDriveIcon
 } from 'lucide-vue-next'
 import { electronApi } from '../api/ipc'
+import { useLatestRequest } from '../composables/useLatestRequest'
 import { PLATFORM_LABELS } from '@shared/constants'
 import { formatFileSize } from '@shared/utils'
-import type { MembershipInfo } from '@shared/membership'
+import type { AccountQuotaItem } from '@shared/types'
 import MembershipBadge from '../components/MembershipBadge.vue'
 
-interface QuotaItem {
-  accountId: string
-  platform: string
-  nickname: string
-  quota: { used: number; total: number } | null
-  membership?: MembershipInfo | null
-  error?: string
-}
-
 const loading = ref(false)
-const quotas = ref<QuotaItem[]>([])
+const loadError = ref('')
+const quotas = ref<AccountQuotaItem[]>([])
+const quotaRequest = useLatestRequest()
 
 const totalUsed = computed(() =>
   quotas.value.reduce((sum, q) => sum + (q.quota?.used || 0), 0)
@@ -220,9 +221,12 @@ const overallPercent = computed(() => {
 const supportedCount = computed(() =>
   quotas.value.filter(q => q.quota !== null).length
 )
-const unsupportedCount = computed(() =>
-  quotas.value.filter(q => q.quota === null).length
-)
+const unsupportedCount = computed(() => quotas.value.length - supportedCount.value)
+const overallLevel = computed(() => quotaLevel(overallPercent.value))
+const quotaRows = computed(() => quotas.value.map(item => {
+  const percent = item.quota ? getPercent(item.quota.used, item.quota.total) : 0
+  return { ...item, percent, level: quotaLevel(percent) }
+}))
 
 function platformLabel(platform: string): string {
   return PLATFORM_LABELS[platform] || platform
@@ -238,25 +242,11 @@ function getPercent(used: number, total: number): number {
   return Math.min(100, Math.round((used / total) * 100))
 }
 
-function getProgressColor(percent: number): string {
-  if (percent >= 95) return 'var(--pl-danger)'
-  if (percent >= 80) return 'var(--pl-warning)'
-  if (percent >= 50) return 'var(--pl-primary)'
-  return 'var(--pl-success)'
-}
-
-function getQuotaState(percent: number): 'healthy' | 'notice' | 'warning' | 'critical' {
-  if (percent >= 95) return 'critical'
-  if (percent >= 80) return 'warning'
-  if (percent >= 50) return 'notice'
-  return 'healthy'
-}
-
-function getQuotaLabel(percent: number): string {
-  if (percent >= 95) return '空间即将用尽'
-  if (percent >= 80) return '空间使用偏高'
-  if (percent >= 50) return '空间使用适中'
-  return '空间充足'
+function quotaLevel(percent: number) {
+  if (percent >= 95) return { state: 'critical', color: 'var(--pl-danger)', label: '空间即将用尽' }
+  if (percent >= 80) return { state: 'warning', color: 'var(--pl-warning)', label: '空间使用偏高' }
+  if (percent >= 50) return { state: 'notice', color: 'var(--pl-primary)', label: '空间使用适中' }
+  return { state: 'healthy', color: 'var(--pl-success)', label: '空间充足' }
 }
 
 const PLATFORM_SITES: Record<string, string> = {
@@ -274,22 +264,22 @@ function openPlatformSite(platform: string) {
 }
 
 async function loadQuota() {
+  const request = quotaRequest.start()
   loading.value = true
+  loadError.value = ''
   try {
     const result = await electronApi.getAccountQuota()
-    if (result.success && result.quotas) {
-      quotas.value = result.quotas
-    }
-  } catch (err) {
-    console.error('Failed to load quota:', err)
+    if (!quotaRequest.isCurrent(request)) return
+    if (!result.success || !result.quotas) throw new Error(result.error || '无法获取容量信息')
+    quotas.value = result.quotas
+  } catch (error) {
+    if (quotaRequest.isCurrent(request)) loadError.value = error instanceof Error ? error.message : String(error)
   } finally {
-    loading.value = false
+    if (quotaRequest.isCurrent(request)) loading.value = false
   }
 }
 
-onMounted(() => {
-  loadQuota()
-})
+onMounted(loadQuota)
 </script>
 
 <style scoped>
@@ -305,10 +295,10 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #ffffff;
+  background: var(--pl-surface);
   padding: 16px 20px;
   border-radius: 12px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--pl-border);
 }
 
 .header-left {
@@ -321,8 +311,8 @@ onMounted(() => {
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--pl-primary-soft);
+  color: var(--pl-primary);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -332,13 +322,13 @@ onMounted(() => {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  color: #1f2937;
+  color: var(--pl-text);
 }
 
 .header-desc {
   margin: 2px 0 0;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 }
 
 /* ── 加载/空状态 ── */
@@ -349,7 +339,7 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 }
 
 .spinning {
@@ -374,8 +364,8 @@ onMounted(() => {
   width: 80px;
   height: 80px;
   border-radius: 20px;
-  background: #f3f4f6;
-  color: #d1d5db;
+  background: var(--pl-hover);
+  color: var(--pl-border);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -384,13 +374,13 @@ onMounted(() => {
 .empty-state h3 {
   margin: 0;
   font-size: 16px;
-  color: #374151;
+  color: var(--pl-text);
 }
 
 .empty-state p {
   margin: 0;
   font-size: 13px;
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 }
 
 /* ── 总览卡片 ── */
@@ -404,10 +394,10 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 12px;
-  background: #ffffff;
+  background: var(--pl-surface);
   padding: 16px;
   border-radius: 12px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--pl-border);
 }
 
 .overview-icon {
@@ -421,18 +411,18 @@ onMounted(() => {
 }
 
 .accounts-icon {
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--pl-primary-soft);
+  color: var(--pl-primary);
 }
 
 .used-icon {
-  background: #f0fdf4;
-  color: #22c55e;
+  background: var(--pl-success-soft);
+  color: var(--pl-success);
 }
 
 .total-icon {
-  background: #fef3c7;
-  color: #f59e0b;
+  background: var(--pl-warning-soft);
+  color: var(--pl-warning);
 }
 
 .percent-icon {
@@ -448,13 +438,13 @@ onMounted(() => {
 .overview-value {
   font-size: 20px;
   font-weight: 700;
-  color: #1f2937;
+  color: var(--pl-text);
   line-height: 1.2;
 }
 
 .overview-label {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--pl-text-muted);
   margin-top: 2px;
 }
 
@@ -468,9 +458,9 @@ onMounted(() => {
 }
 
 .quota-card {
-  background: #ffffff;
+  background: var(--pl-surface);
   border-radius: 12px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--pl-border);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -499,13 +489,13 @@ onMounted(() => {
 }
 
 .quota-avatar.quark {
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--pl-primary-soft);
+  color: var(--pl-primary);
 }
 
 .quota-avatar.baidu {
-  background: #f0fdf4;
-  color: #22c55e;
+  background: var(--pl-success-soft);
+  color: var(--pl-success);
 }
 
 .quota-avatar.uc {
@@ -514,14 +504,14 @@ onMounted(() => {
 }
 
 .quota-avatar.xunlei {
-  background: #ede9fe;
-  color: #8b5cf6;
+  background: var(--pl-platform-aliyun-soft);
+  color: var(--pl-platform-aliyun);
 }
 
 /* 其他平台默认配色 */
 .quota-avatar:not(.quark):not(.baidu):not(.uc):not(.xunlei) {
-  background: #f3f4f6;
-  color: #6b7280;
+  background: var(--pl-hover);
+  color: var(--pl-text-secondary);
 }
 
 .quota-user {
@@ -533,14 +523,14 @@ onMounted(() => {
 .quota-nickname {
   font-size: 14px;
   font-weight: 600;
-  color: #1f2937;
+  color: var(--pl-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .quota-platform {
-  font-size: 11px;
+  font-size: var(--pl-font-xs);
   padding: 1px 6px;
   border-radius: 4px;
   width: fit-content;
@@ -548,13 +538,13 @@ onMounted(() => {
 }
 
 .quota-platform.quark {
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--pl-primary-soft);
+  color: var(--pl-primary);
 }
 
 .quota-platform.baidu {
-  background: #f0fdf4;
-  color: #22c55e;
+  background: var(--pl-success-soft);
+  color: var(--pl-success);
 }
 
 .quota-platform.uc {
@@ -563,13 +553,13 @@ onMounted(() => {
 }
 
 .quota-platform.xunlei {
-  background: #ede9fe;
-  color: #8b5cf6;
+  background: var(--pl-platform-aliyun-soft);
+  color: var(--pl-platform-aliyun);
 }
 
 .quota-platform:not(.quark):not(.baidu):not(.uc):not(.xunlei) {
-  background: #f3f4f6;
-  color: #6b7280;
+  background: var(--pl-hover);
+  color: var(--pl-text-secondary);
 }
 
 .quota-body {
@@ -596,17 +586,17 @@ onMounted(() => {
 }
 
 .quota-detail-label {
-  color: #9ca3af;
-  font-size: 11px;
+  color: var(--pl-text-muted);
+  font-size: var(--pl-font-xs);
 }
 
 .quota-detail-value {
-  color: #374151;
+  color: var(--pl-text);
   font-weight: 500;
 }
 
 .quota-separator {
-  color: #d1d5db;
+  color: var(--pl-border);
   margin: 0 4px;
   align-self: flex-end;
   margin-bottom: 1px;
@@ -630,17 +620,17 @@ onMounted(() => {
 }
 
 .quota-unsupported-icon {
-  color: #d1d5db;
+  color: var(--pl-border);
 }
 
 .quota-unsupported-text {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 }
 
 .quota-error {
   font-size: 12px;
-  color: #f59e0b;
+  color: var(--pl-warning);
   text-align: center;
 }
 
@@ -654,9 +644,9 @@ onMounted(() => {
   align-items: center;
   gap: 20px;
   padding: 10px 16px;
-  background: #ffffff;
+  background: var(--pl-surface);
   border-radius: 10px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--pl-border);
   flex-shrink: 0;
 }
 
@@ -665,7 +655,7 @@ onMounted(() => {
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--pl-text-secondary);
 }
 /* Interactive light storage workspace */
 .dashboard {
@@ -722,7 +712,7 @@ onMounted(() => {
 
 .empty-icon {
   background: var(--pl-primary-soft);
-  color: #8fb2f4;
+  color: var(--pl-primary-border);
   box-shadow: inset 0 0 0 1px rgba(52, 120, 246, 0.08);
 }
 
@@ -784,7 +774,7 @@ onMounted(() => {
 
 .overview-note {
   margin-top: 5px;
-  font-size: 11px;
+  font-size: var(--pl-font-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -846,13 +836,21 @@ onMounted(() => {
 }
 
 .quota-avatar.quark,
-.quota-platform.quark { background: var(--pl-primary-soft); color: var(--pl-primary); }
+.quota-platform.quark { background: var(--pl-platform-quark-soft); color: var(--pl-platform-quark); }
 .quota-avatar.baidu,
-.quota-platform.baidu { background: var(--pl-success-soft); color: var(--pl-success); }
+.quota-platform.baidu { background: var(--pl-platform-baidu-soft); color: var(--pl-platform-baidu); }
 .quota-avatar.uc,
-.quota-platform.uc { background: #f3efff; color: #7658d8; }
+.quota-platform.uc { background: var(--pl-platform-uc-soft); color: var(--pl-platform-uc); }
 .quota-avatar.xunlei,
-.quota-platform.xunlei { background: var(--pl-warning-soft); color: var(--pl-warning); }
+.quota-platform.xunlei { background: var(--pl-platform-xunlei-soft); color: var(--pl-platform-xunlei); }
+.quota-avatar.aliyun,
+.quota-platform.aliyun,
+.quota-avatar.aliyun_web,
+.quota-platform.aliyun_web { background: var(--pl-platform-aliyun-soft); color: var(--pl-platform-aliyun); }
+.quota-avatar.webdav,
+.quota-platform.webdav { background: var(--pl-platform-webdav-soft); color: var(--pl-platform-webdav); }
+.quota-avatar.pan123,
+.quota-platform.pan123 { background: var(--pl-platform-pan123-soft); color: var(--pl-platform-pan123); }
 
 .quota-platform {
   padding: 2px 7px;
@@ -867,7 +865,7 @@ onMounted(() => {
   border-radius: 999px;
   background: var(--pl-primary-soft);
   color: var(--pl-primary);
-  font-size: 11px;
+  font-size: var(--pl-font-xs);
   font-weight: 600;
 }
 

@@ -1,3 +1,4 @@
+import { readBaiduWebLogin } from './baidu-qr-login'
 import { BrowserWindow, session, ipcMain } from 'electron'
 import { join } from 'path'
 import log from 'electron-log'
@@ -17,6 +18,22 @@ export interface LoginWindowResult {
 const QUARK_UA =
   'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko)' +
   ' Chrome/94.0.4606.71 Safari/537.36 Core/1.94.225.400 QQBrowser/12.2.5544.400'
+
+interface LoginConfirmEvent {
+  readonly sender: unknown
+  readonly senderFrame: unknown | null
+}
+
+interface LoginConfirmWindow {
+  isDestroyed(): boolean
+  webContents: { readonly mainFrame: unknown }
+}
+
+export function isLoginConfirmFromWindow(event: LoginConfirmEvent, loginWindow: LoginConfirmWindow): boolean {
+  if (loginWindow.isDestroyed()) return false
+  return event.sender === loginWindow.webContents
+    && event.senderFrame === loginWindow.webContents.mainFrame
+}
 
 /**
  * 打开夸克网盘登录窗口
@@ -76,7 +93,8 @@ export async function openQuarkLoginWindow(parentWindow: BrowserWindow): Promise
     })
 
     // 监听用户点击"我已登录"按钮
-    const onConfirm = async (_event: Electron.IpcMainEvent) => {
+    const onConfirm = async (event: Electron.IpcMainEvent) => {
+      if (!isLoginConfirmFromWindow(event, loginWindow)) return
       if (resolved) return
 
       try {
@@ -214,7 +232,8 @@ export async function openUcLoginWindow(parentWindow: BrowserWindow): Promise<Lo
 
     const ucSession = session.fromPartition('persist:uc-login')
 
-    const onConfirm = async (_event: Electron.IpcMainEvent) => {
+    const onConfirm = async (event: Electron.IpcMainEvent) => {
+      if (!isLoginConfirmFromWindow(event, loginWindow)) return
       if (resolved) return
       try {
         const allCookies = await ucSession.cookies.get({})
@@ -357,68 +376,26 @@ export async function openBaiduLoginWindow(parentWindow: BrowserWindow): Promise
       `).catch(() => {})
     })
 
-    const baiduSession = session.fromPartition('persist:baidu-login')
-
-    const onConfirm = async (_event: Electron.IpcMainEvent) => {
-      if (resolved) return
-      try {
-        const userAgent = loginWindow.webContents.getUserAgent()
-        const allCookies = await baiduSession.cookies.get({})
-        const cookieStr = allCookies
-          .filter((c) => c.domain?.includes('baidu.com'))
-          .map((c) => `${c.name}=${c.value}`)
-          .join('; ')
-
-        if (cookieStr.length < 50) {
-          loginWindow.webContents.executeJavaScript(`
-            var btn = document.getElementById('__panlite_login_btn');
-            if (btn) { btn.innerHTML = '❌ 未检测到登录'; btn.style.background = '#ef4444'; }
-            setTimeout(function() { if (btn) { btn.innerHTML = '✅ 我已登录完成'; btn.style.background = '#22c55e'; } }, 3000);
-          `).catch(() => {})
-          return
-        }
-
-        // 从页面提取真实昵称
-        let nickname = '百度用户'
-        try {
-          nickname = await loginWindow.webContents.executeJavaScript(`
-            (function() {
-              // 百度网盘页面上的用户名元素
-              var el = document.querySelector('.user-name')
-                || document.querySelector('[class*="nickname"]')
-                || document.querySelector('[class*="username"]')
-                || document.querySelector('.header-user-name')
-                || document.querySelector('[class*="user"] [class*="name"]')
-                || document.querySelector('[class*="uname"]')
-                || document.querySelector('.personal-name');
-              if (el && el.textContent.trim()) return el.textContent.trim();
-              // 尝试从页面变量获取
-              try {
-                if (window.__INITIAL_STATE__ && window.__INITIAL_STATE__.user) {
-                  return window.__INITIAL_STATE__.user.username || window.__INITIAL_STATE__.user.nickname || '';
-                }
-              } catch(e) {}
-              // 尝试从 cookie 获取用户名
-              try {
-                var match = document.cookie.match(/STOKEN=([^;]+)/);
-                if (match) return '百度用户';
-              } catch(e) {}
-              return '';
-            })()
-          `)
-          if (!nickname) nickname = '百度用户'
-          log.info('Baidu login: extracted nickname:', nickname)
-        } catch {
-          log.info('Baidu login: could not extract nickname from page')
-        }
-
-        resolved = true
-        ipcMain.removeListener('__login_confirm', onConfirm)
-        loginWindow.close()
-        resolve({ success: true, cookies: cookieStr, userAgent, nickname })
-      } catch (err) {
-        log.error('Baidu login confirm error:', String(err))
+    let checking = false
+    const onConfirm = async (event: Electron.IpcMainEvent) => {
+      if (resolved || checking || !isLoginConfirmFromWindow(event, loginWindow)) return
+      checking = true
+      const account = await readBaiduWebLogin(loginWindow.webContents).catch(() => null)
+      checking = false
+      if (resolved || loginWindow.isDestroyed()) return
+      if (!account) {
+        void loginWindow.webContents.executeJavaScript(`
+          var btn = document.getElementById('__panlite_login_btn')
+          if (btn) {
+            btn.innerText = '未能验证百度网盘登录，请重试'
+            btn.style.background = '#ef4444'
+          }
+        `).catch(() => {})
+        return
       }
+      resolved = true
+      loginWindow.close()
+      resolve({ success: true, ...account })
     }
 
     ipcMain.on('__login_confirm', onConfirm)
@@ -491,7 +468,8 @@ export async function openXunleiLoginWindow(parentWindow: BrowserWindow): Promis
       log.error(`Xunlei login window: page load failed: ${errorCode} ${errorDescription} for ${validatedURL}`)
     })
 
-    const onConfirm = async (_event: Electron.IpcMainEvent) => {
+    const onConfirm = async (event: Electron.IpcMainEvent) => {
+      if (!isLoginConfirmFromWindow(event, loginWindow)) return
       if (resolved) return
       try {
         // 从 localStorage 提取 refresh_token
@@ -562,18 +540,18 @@ export async function openXunleiLoginWindow(parentWindow: BrowserWindow): Promis
 
             // 如果没有 refresh_token，尝试从原始 JSON 中查找
             if (!refreshToken) {
-              for (var idx = 0; idx < localStorage.length; idx++) {
-                var k = localStorage.key(idx) || '';
-                var v = localStorage.getItem(k);
+              for (let idx = 0; idx < localStorage.length; idx++) {
+                const k = localStorage.key(idx) || '';
+                const v = localStorage.getItem(k);
                 if (v && v.startsWith('{')) {
                   try {
-                    var o = JSON.parse(v);
+                    const o = JSON.parse(v);
                     if (o && o.refresh_token) {
                       refreshToken = o.refresh_token;
                       log.info(`Xunlei login: found refresh_token in key="${k}", len=${refreshToken.length}`);
                       break;
                     }
-                  } catch(e) {}
+                  } catch { }
                 }
               }
             }
@@ -711,7 +689,7 @@ export async function openXunleiLoginWindow(parentWindow: BrowserWindow): Promis
               userId = userData.id || userData.user_id || userData.sub
               log.info('Xunlei login: got userId:', userId)
             }
-          } catch (parseErr) {
+          } catch {
             log.warn('Xunlei login: failed to parse user response')
           }
         } catch (err) {

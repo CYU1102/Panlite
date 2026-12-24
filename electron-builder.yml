@@ -4,20 +4,18 @@ directories:
   output: release
   buildResources: build
 files:
-  - "dist/**/*"
+  - "dist/main/**/*"
+  - "dist/renderer/**/*"
+  # The BrowserWindow icon is resolved from app.getAppPath() at runtime.
+  - "build/icon.png"
   - "package.json"
   - "!**/*.map"
   # Native modules often ship their full C/C++ source and build intermediates.
   # Only the runtime binding and JavaScript loader are required after packaging.
   - "!node_modules/better-sqlite3/deps/**/*"
   - "!node_modules/better-sqlite3/src/**/*"
-  - "!node_modules/better-sqlite3/build/deps/**/*"
-  - "!node_modules/better-sqlite3/build/obj/**/*"
-  - "!node_modules/better-sqlite3/build/obj.target/**/*"
-  - "!node_modules/better-sqlite3/build/Makefile"
-  - "!node_modules/better-sqlite3/build/*.mk"
-  - "!node_modules/better-sqlite3/build/*.gypi"
-  - "!node_modules/better-sqlite3/build/*.vcxproj*"
+  - "!node_modules/better-sqlite3/build/**/*"
+  - "!node_modules/better-sqlite3/prebuilds/{darwin,linux,linuxmusl}-*.node"
   # tar-stream exposes bare-fs only for the separate Bare runtime. Electron's
   # Node runtime never selects that conditional implementation.
   - "!node_modules/bare-fs/**/*"
@@ -44,17 +42,19 @@ electronLanguages:
   - zh-CN
   - en-US
 asarUnpack:
-  - "node_modules/better-sqlite3/build/Release/*.node"
+  - "node_modules/better-sqlite3/prebuilds/win32-*.node"
   - "node_modules/node-unrar-js/dist/js/*.wasm"
   - "node_modules/7zip-bin/win/x64/7za.exe"
-npmRebuild: true
+# The SQLite Node-API prebuild is shared by Node and Electron.
+npmRebuild: false
 compression: maximum
 win:
   target:
     - nsis
   artifactName: "${productName}-Setup-${version}.${ext}"
-  # icon: build/icon.png  # 暂时使用默认图标
-  signAndEditExecutable: false
+  icon: build/icon.ico
+  signAndEditExecutable: true
+  signExecutable: false
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true

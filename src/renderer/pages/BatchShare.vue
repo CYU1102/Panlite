@@ -1,10 +1,10 @@
-﻿<template>
+<template>
 
  <div class="batch-share">
 
  <!-- Page header -->
 
- <div class="page-header">
+ <div class="page-header pl-page-heading">
 
  <div class="header-info">
 
@@ -87,6 +87,8 @@
  <el-option label="UC网盘" value="uc" />
 
  <el-option label="迅雷网盘" value="xunlei" />
+
+ <el-option label="阿里云盘·网页版" value="aliyun_web" />
 
  </el-select>
 
@@ -312,7 +314,11 @@
           </el-form-item>
 
           <el-form-item label="提取码">
-            <el-input v-model="password" placeholder="留空则自动生成" />
+            <el-input
+              v-model="password"
+              :disabled="platform === 'xunlei'"
+              :placeholder="platform === 'xunlei' ? '迅雷由服务端自动生成' : '留空则自动生成'"
+            />
           </el-form-item>
         </el-form>
 
@@ -440,8 +446,6 @@
 
 import { ref, computed, watch, onMounted } from 'vue'
 
-import { ElMessage } from 'element-plus/es/components/message/index.mjs'
-
 import {
 
   Share2, FolderOpen, File, ChevronRight, ArrowLeft, X,
@@ -449,7 +453,10 @@ import {
 } from 'lucide-vue-next'
 
 import { electronApi } from '../api/ipc'
+import { plainIpcData } from '../api/plain-ipc-data'
 
+import { useBatchSubmission } from '../composables/useBatchSubmission'
+import { useDirectoryBrowser } from '../composables/useDirectoryBrowser'
 import { useAccountStore } from '../stores/account'
 
 import type { FileItem } from '@shared/types'
@@ -461,11 +468,11 @@ const accountStore = useAccountStore()
 
 
 
-const platform = ref<'quark' | 'baidu' | 'uc' | 'xunlei'>('quark')
+const platform = ref<'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'>('quark')
 
 const selectedAccountId = ref('')
 
-const submitting = ref(false)
+const { submitting, submit } = useBatchSubmission('分享')
 
 const shareMode = ref<'combined' | 'separate'>('combined')
 
@@ -498,25 +505,11 @@ const needsCookieHint = computed(() => {
 
 
 
-watch(platform, () => {
-
-  selectedAccountId.value = ''
-
-  files.value = []
-
-  navStack.value = [{ id: '0', name: 'root' }]
-
-  selectedFiles.value = []
-
-})
-
-
-
 watch(filteredAccounts, (accs) => {
 
-  if (accs.length > 0 && !accs.find((a) => a.id === selectedAccountId.value)) {
+  if (!accs.find((a) => a.id === selectedAccountId.value)) {
 
-    selectedAccountId.value = accs[0].id
+    selectedAccountId.value = accs[0]?.id || ''
 
   }
 
@@ -524,133 +517,20 @@ watch(filteredAccounts, (accs) => {
 
 
 
-// ---- File browser ----
-
-
-
-interface NavItem { id: string; name: string }
-
-
-
-const navStack = ref<NavItem[]>([{ id: '0', name: 'root' }])
-
-const files = ref<FileItem[]>([])
-
-const loadingFiles = ref(false)
-
-
-
-async function loadFiles(parentId: string) {
-
-  const accId = selectedAccountId.value
-
-  if (!accId) return
-
-
-
-  loadingFiles.value = true
-
-  try {
-
-    const result = await electronApi.listFiles(accId, parentId)
-
-    if (result.success) {
-
-      // Sort: folders first, then files
-
-      files.value = (result.files || []).sort((a: FileItem, b: FileItem) => {
-
-        if (a.isDir && !b.isDir) return -1
-
-        if (!a.isDir && b.isDir) return 1
-
-        return a.name.localeCompare(b.name)
-
-      })
-
-    } else {
-
-      ElMessage.error(result.error || '加载文件失败')
-
-      files.value = []
-
-    }
-
-  } catch (err) {
-
-    ElMessage.error('加载文件失败: ' + String(err))
-
-    files.value = []
-
-  } finally {
-
-    loadingFiles.value = false
-
-  }
-
-}
-
-
-
-function onEnterDir(file: FileItem) {
-
-  navStack.value.push({ id: file.id, name: file.name })
-
-  loadFiles(file.id)
-
-}
-
-
-
-function onBreadcrumbClick(index: number) {
-
-  if (index === navStack.value.length - 1) return
-
-  navStack.value.splice(index + 1)
-
-  loadFiles(navStack.value[navStack.value.length - 1].id)
-
-}
-
-
-
-function onGoBack() {
-
-  if (navStack.value.length > 1) {
-
-    navStack.value.pop()
-
-    loadFiles(navStack.value[navStack.value.length - 1].id)
-
-  }
-
-}
-
-
-
-watch(selectedAccountId, (id) => {
-
-  if (id) {
-
-    navStack.value = [{ id: '0', name: 'root' }]
-
-    loadFiles('0')
-
-  } else {
-
-    files.value = []
-
-  }
-
+const {
+  navStack, entries: files, loading: loadingFiles,
+  enterDirectory: onEnterDir, goToBreadcrumb: onBreadcrumbClick, goBack: onGoBack,
+} = useDirectoryBrowser(selectedAccountId, {
+  selectEntries: files => [...files].sort((left, right) =>
+    Number(right.isDir) - Number(left.isDir) || left.name.localeCompare(right.name)),
 })
-
-
 
 // ---- File selection ----
 
 
 
 const selectedFiles = ref<FileItem[]>([])
+watch(selectedAccountId, () => { selectedFiles.value = [] })
 
 
 
@@ -696,139 +576,25 @@ function clearSelection() {
 
 
 
-// ---- Submit ----
-
-
-
 async function onSubmit() {
+  const accountId = selectedAccountId.value
+  const selection = [...selectedFiles.value]
+  if (!accountId || !selection.length) return
 
-  if (!selectedAccountId.value) return
+  const batches = shareMode.value === 'combined' ? [selection] : selection.map(file => [file])
+  const options = { expireDays: expireDays.value, password: password.value.trim() || undefined }
+  const queued = await submit(() => batches, files => {
+    const items = files.map(file => ({ fileId: file.id, name: file.name, isDir: file.isDir, raw: file.raw }))
+    return electronApi.batchShare(accountId, plainIpcData(items), options)
+  })
 
-  if (selectedFiles.value.length === 0) return
-
-
-
-  submitting.value = true
-
-  try {
-
-    const options: { expireDays?: number; password?: string } = {
-
-      expireDays: expireDays.value,
-
-    }
-
-    if (password.value.trim()) {
-
-      options.password = password.value.trim()
-
-    }
-
-
-
-    if (shareMode.value === 'combined') {
-
-      // One share link for all files
-      // 使用 JSON 序列化去除 Vue 响应式包装，避免 IPC 克隆失败
-      const items = JSON.parse(JSON.stringify(selectedFiles.value.map((f) => ({
-
-        fileId: f.id,
-
-        name: f.name,
-
-        isDir: f.isDir,
-
-        raw: f.raw,
-
-      }))))
-
-      const result = await electronApi.batchShare(selectedAccountId.value, items, options)
-
-      if (result.success) {
-
-        ElMessage.success('分享任务已创建，请在任务日志中查看进度')
-
-        selectedFiles.value = []
-
-      } else {
-
-        ElMessage.error(result.error || '创建分享失败')
-
-      }
-
-    } else {
-
-      // One share link per file
-
-      let successCount = 0
-
-      let failCount = 0
-
-      for (const file of selectedFiles.value) {
-
-        const items = JSON.parse(JSON.stringify([{ fileId: file.id, name: file.name, isDir: file.isDir, raw: file.raw }]))
-
-        const result = await electronApi.batchShare(selectedAccountId.value, items, options)
-
-        if (result.success) {
-
-          successCount++
-
-        } else {
-
-          failCount++
-
-        }
-
-      }
-
-      if (failCount === 0) {
-
-        ElMessage.success(`已创建 ${successCount} 个分享任务，请在任务日志中查看进度`)
-
-      } else {
-
-        ElMessage.warning(`创建完成：${successCount} 成功，${failCount} 失败`)
-
-      }
-
-      selectedFiles.value = []
-
-    }
-
-  } catch (err) {
-
-    ElMessage.error('创建分享失败: ' + String(err))
-
-  } finally {
-
-    submitting.value = false
-
+  if (queued.length && selectedAccountId.value === accountId) {
+    const accepted = new Set(queued.flat().map(file => file.id))
+    selectedFiles.value = selectedFiles.value.filter(file => !accepted.has(file.id))
   }
-
 }
 
-
-
-onMounted(async () => {
-
-  await accountStore.fetchAccounts()
-
-  // Auto-select first account if none selected
-
-  const accs = accountStore.getAccountsByPlatform(platform.value)
-
-  if (accs.length > 0 && !selectedAccountId.value) {
-
-    selectedAccountId.value = accs[0].id
-
-    // Directly load files after setting account
-
-    await loadFiles('0')
-
-  }
-
-})
+onMounted(accountStore.fetchAccounts)
 
 </script>
 
@@ -860,11 +626,11 @@ onMounted(async () => {
 
   padding: 20px 24px;
 
-  background: #ffffff;
+  background: var(--pl-surface);
 
   border-radius: 12px;
 
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--pl-border);
 
 }
 
@@ -890,9 +656,9 @@ onMounted(async () => {
 
   border-radius: 10px;
 
-  background: #f0fdf4;
+  background: var(--pl-success-soft);
 
-  color: #22c55e;
+  color: var(--pl-success);
 
   display: flex;
 
@@ -910,7 +676,7 @@ onMounted(async () => {
 
   font-weight: 700;
 
-  color: #1f2937;
+  color: var(--pl-text);
 
   margin-bottom: 2px;
 
@@ -922,7 +688,7 @@ onMounted(async () => {
 
   font-size: 12px;
 
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 
 }
 
@@ -948,11 +714,11 @@ onMounted(async () => {
 
   flex: 1;
 
-  background: #ffffff;
+  background: var(--pl-surface);
 
   border-radius: 12px;
 
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--pl-border);
 
   padding: 16px;
 
@@ -972,7 +738,7 @@ onMounted(async () => {
 
   font-weight: 600;
 
-  color: #374151;
+  color: var(--pl-text);
 
 }
 
@@ -1008,11 +774,11 @@ onMounted(async () => {
 
   gap: 8px;
 
-  color: #d1d5db;
+  color: var(--pl-border);
 
 }
 
-.file-empty p { font-size: 13px; color: #9ca3af; }
+.file-empty p { font-size: 13px; color: var(--pl-text-muted); }
 
 
 
@@ -1028,11 +794,11 @@ onMounted(async () => {
 
   padding: 8px 12px;
 
-  background: #f9fafb;
+  background: var(--pl-surface-subtle);
 
   border-radius: 8px;
 
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--pl-border);
 
 }
 
@@ -1060,7 +826,7 @@ onMounted(async () => {
 
   font-size: 13px;
 
-  color: #6b7280;
+  color: var(--pl-text-secondary);
 
   cursor: pointer;
 
@@ -1072,13 +838,13 @@ onMounted(async () => {
 
 }
 
-.crumb:hover { background: #e5e7eb; color: #3b82f6; }
+.crumb:hover { background: var(--pl-border); color: var(--pl-primary); }
 
-.crumb.active { color: #1f2937; font-weight: 600; cursor: default; }
+.crumb.active { color: var(--pl-text); font-weight: 600; cursor: default; }
 
 .crumb.active:hover { background: transparent; }
 
-.crumb-sep { color: #d1d5db; flex-shrink: 0; }
+.crumb-sep { color: var(--pl-border); flex-shrink: 0; }
 
 
 
@@ -1096,11 +862,11 @@ onMounted(async () => {
 
   border: none;
 
-  background: #e5e7eb;
+  background: var(--pl-border);
 
   border-radius: 6px;
 
-  color: #6b7280;
+  color: var(--pl-text-secondary);
 
   cursor: pointer;
 
@@ -1108,7 +874,7 @@ onMounted(async () => {
 
 }
 
-.nav-btn:hover:not(:disabled) { background: #d1d5db; color: #374151; }
+.nav-btn:hover:not(:disabled) { background: var(--pl-border); color: var(--pl-text); }
 
 .nav-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
@@ -1122,7 +888,7 @@ onMounted(async () => {
 
   overflow-y: auto;
 
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--pl-border);
 
   border-radius: 8px;
 
@@ -1142,11 +908,11 @@ onMounted(async () => {
 
   padding: 40px 0;
 
-  color: #d1d5db;
+  color: var(--pl-border);
 
 }
 
-.file-empty-list span { font-size: 13px; color: #9ca3af; }
+.file-empty-list span { font-size: 13px; color: var(--pl-text-muted); }
 
 
 
@@ -1162,9 +928,9 @@ onMounted(async () => {
 
   cursor: pointer;
 
-  color: #374151;
+  color: var(--pl-text);
 
-  border-bottom: 1px solid #f3f4f6;
+  border-bottom: 1px solid var(--pl-hover);
 
   transition: background 0.1s;
 
@@ -1172,9 +938,9 @@ onMounted(async () => {
 
 .file-item:last-child { border-bottom: none; }
 
-.file-item:hover { background: #f9fafb; }
+.file-item:hover { background: var(--pl-surface-subtle); }
 
-.file-item.selected { background: #eff6ff; }
+.file-item.selected { background: var(--pl-primary-soft); }
 
 
 
@@ -1200,9 +966,9 @@ onMounted(async () => {
 
 }
 
-.file-icon.dir { background: #eff6ff; color: #3b82f6; }
+.file-icon.dir { background: var(--pl-primary-soft); color: var(--pl-primary); }
 
-.file-icon.file { background: #f3f4f6; color: #6b7280; }
+.file-icon.file { background: var(--pl-hover); color: var(--pl-text-secondary); }
 
 
 
@@ -1226,7 +992,7 @@ onMounted(async () => {
 
   font-size: 12px;
 
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 
   flex-shrink: 0;
 
@@ -1256,7 +1022,7 @@ onMounted(async () => {
 
   border-radius: 4px;
 
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 
   cursor: pointer;
 
@@ -1264,7 +1030,7 @@ onMounted(async () => {
 
 }
 
-.file-enter:hover { background: #e5e7eb; color: #374151; }
+.file-enter:hover { background: var(--pl-border); color: var(--pl-text); }
 
 
 
@@ -1304,7 +1070,7 @@ onMounted(async () => {
 
   font-size: 13px;
 
-  color: #6b7280;
+  color: var(--pl-text-secondary);
 
 }
 
@@ -1316,7 +1082,7 @@ onMounted(async () => {
 
   font-size: 12px;
 
-  color: #ef4444;
+  color: var(--pl-danger);
 
   background: none;
 
@@ -1330,7 +1096,7 @@ onMounted(async () => {
 
 }
 
-.clear-btn:hover { background: #fef2f2; }
+.clear-btn:hover { background: var(--pl-danger-soft); }
 
 
 
@@ -1342,7 +1108,7 @@ onMounted(async () => {
 
   overflow-y: auto;
 
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--pl-border);
 
   border-radius: 8px;
 
@@ -1368,7 +1134,7 @@ onMounted(async () => {
 
 }
 
-.selected-item:hover { background: #f9fafb; }
+.selected-item:hover { background: var(--pl-surface-subtle); }
 
 
 
@@ -1390,9 +1156,9 @@ onMounted(async () => {
 
 }
 
-.selected-icon.dir { background: #eff6ff; color: #3b82f6; }
+.selected-icon.dir { background: var(--pl-primary-soft); color: var(--pl-primary); }
 
-.selected-icon.file { background: #f3f4f6; color: #6b7280; }
+.selected-icon.file { background: var(--pl-hover); color: var(--pl-text-secondary); }
 
 
 
@@ -1430,7 +1196,7 @@ onMounted(async () => {
 
   border-radius: 4px;
 
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 
   cursor: pointer;
 
@@ -1438,7 +1204,7 @@ onMounted(async () => {
 
 }
 
-.selected-remove:hover { background: #fef2f2; color: #ef4444; }
+.selected-remove:hover { background: var(--pl-danger-soft); color: var(--pl-danger); }
 
 
 
@@ -1446,7 +1212,7 @@ onMounted(async () => {
 
   font-size: 12px;
 
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 
   text-align: center;
 
@@ -1466,7 +1232,7 @@ onMounted(async () => {
 
   justify-content: center;
 
-  border: 1px dashed #e5e7eb;
+  border: 1px dashed var(--pl-border);
 
   border-radius: 8px;
 
@@ -1476,7 +1242,7 @@ onMounted(async () => {
 
   font-size: 13px;
 
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 
   text-align: center;
 
@@ -1496,11 +1262,11 @@ onMounted(async () => {
 
   padding: 12px 20px;
 
-  background: #ffffff;
+  background: var(--pl-surface);
 
   border-radius: 12px;
 
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--pl-border);
 
 }
 
@@ -1510,7 +1276,7 @@ onMounted(async () => {
 
   font-size: 13px;
 
-  color: #6b7280;
+  color: var(--pl-text-secondary);
 
 }
 
@@ -1528,7 +1294,7 @@ onMounted(async () => {
 .crumb:hover { background: var(--pl-primary-soft); color: var(--pl-primary); }
 .crumb.active { color: var(--pl-text); }
 .nav-btn { background: var(--pl-primary-soft); color: var(--pl-primary); border-radius: var(--pl-radius-sm); }
-.nav-btn:hover:not(:disabled) { background: #d8e7ff; color: var(--pl-primary-hover); }
+.nav-btn:hover:not(:disabled) { background: var(--pl-primary-border); color: var(--pl-primary-hover); }
 .file-list, .selected-list { border-color: var(--pl-border); border-radius: var(--pl-radius-control); }
 .file-item { border-bottom-color: var(--pl-surface-subtle); }
 .file-item:hover, .selected-item:hover { background: var(--pl-surface-subtle); }
@@ -1595,7 +1361,7 @@ onMounted(async () => {
 
 .step-copy { display: flex; flex-direction: column; line-height: 1.25; }
 .step-copy strong { color: var(--pl-text); font-size: 12px; font-weight: 650; white-space: nowrap; }
-.step-copy small { margin-top: 2px; font-size: 10px; color: currentColor; white-space: nowrap; }
+.step-copy small { margin-top: 2px; font-size: var(--pl-font-xs); color: currentColor; white-space: nowrap; }
 
 .step-line { height: 1px; min-width: 24px; background: var(--pl-border); transition: background 180ms ease; }
 .step-line.complete { background: var(--pl-success); }
@@ -1605,10 +1371,10 @@ onMounted(async () => {
 
 .panel-heading { display: flex; align-items: center; gap: var(--pl-space-3); min-height: 36px; }
 .panel-heading > div:nth-child(2) { min-width: 0; }
-.panel-step { width: 34px; height: 34px; display: grid; place-items: center; flex: 0 0 auto; border-radius: var(--pl-radius-sm); color: var(--pl-primary); background: var(--pl-primary-soft); font-size: 11px; font-weight: 750; letter-spacing: .04em; }
+.panel-step { width: 34px; height: 34px; display: grid; place-items: center; flex: 0 0 auto; border-radius: var(--pl-radius-sm); color: var(--pl-primary); background: var(--pl-primary-soft); font-size: var(--pl-font-xs); font-weight: 750; letter-spacing: .04em; }
 .panel-title { font-size: 14px; font-weight: 700; }
-.panel-hint { margin-top: 2px; color: var(--pl-text-muted); font-size: 11px; line-height: 1.35; }
-.selection-count { margin-left: auto; padding: 4px 9px; border-radius: 999px; background: var(--pl-success-soft); color: var(--pl-success); font-size: 11px; font-weight: 650; white-space: nowrap; }
+.panel-hint { margin-top: 2px; color: var(--pl-text-muted); font-size: var(--pl-font-xs); line-height: 1.35; }
+.selection-count { margin-left: auto; padding: 4px 9px; border-radius: 999px; background: var(--pl-success-soft); color: var(--pl-success); font-size: var(--pl-font-xs); font-weight: 650; white-space: nowrap; }
 
 .account-bar { padding: var(--pl-space-2); border-radius: var(--pl-radius-control); background: var(--pl-surface-subtle); border: 1px solid var(--pl-border); }
 .file-list { background: var(--pl-surface); }
@@ -1628,7 +1394,7 @@ onMounted(async () => {
 .options-panel :deep(.el-form) { padding: var(--pl-space-3); border: 1px solid var(--pl-border); border-radius: var(--pl-radius-control); background: var(--pl-surface-subtle); }
 .options-panel :deep(.el-form-item:last-child) { margin-bottom: 0; }
 .selected-title { min-height: 28px; }
-.selected-count { padding: 2px 8px; border-radius: 999px; background: var(--pl-primary-soft); color: var(--pl-primary); font-size: 11px; }
+.selected-count { padding: 2px 8px; border-radius: 999px; background: var(--pl-primary-soft); color: var(--pl-primary); font-size: var(--pl-font-xs); }
 .selected-item { min-height: 36px; transition: background 150ms ease, transform 150ms ease; }
 .selected-item:hover { background: var(--pl-surface); transform: translateX(2px); }
 
@@ -1649,7 +1415,7 @@ onMounted(async () => {
 
 @media (max-width: 560px) {
   .workflow-steps { padding: var(--pl-space-3); }
-  .step-copy strong { font-size: 11px; }
+  .step-copy strong { font-size: var(--pl-font-xs); }
   .panel-heading { align-items: flex-start; }
   .panel-hint { display: none; }
   .selection-count { align-self: center; }

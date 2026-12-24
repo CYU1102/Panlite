@@ -65,24 +65,18 @@
 </template>
 
 <script setup lang="ts">
+import type { FileSearchFilters } from '@shared/file-search'
 import { ref, watch } from 'vue'
-
-export interface SearchFilterOptions {
-  fileTypes?: string[]
-  minSize?: number
-  maxSize?: number
-  dateFrom?: number
-  dateTo?: number
-}
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 
 const props = defineProps<{
   modelValue: boolean
-  filters: SearchFilterOptions
+  filters: FileSearchFilters
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  apply: [filters: SearchFilterOptions]
+  apply: [filters: FileSearchFilters]
 }>()
 
 const selectedTypes = ref<string[]>(props.filters.fileTypes || [])
@@ -102,10 +96,14 @@ watch(() => props.filters, (newFilters) => {
   dateRange.value = newFilters.dateFrom && newFilters.dateTo
     ? [new Date(newFilters.dateFrom), new Date(newFilters.dateTo)]
     : null
-}, { deep: true })
+}, { deep: true, immediate: true })
 
 function onApply() {
-  const filters: SearchFilterOptions = {}
+  if (minSizeMB.value !== undefined && maxSizeMB.value !== undefined && minSizeMB.value > maxSizeMB.value) {
+    ElMessage.warning('最小文件大小不能大于最大文件大小')
+    return
+  }
+  const filters: FileSearchFilters = {}
 
   if (selectedTypes.value.length > 0) {
     filters.fileTypes = selectedTypes.value
@@ -121,7 +119,7 @@ function onApply() {
 
   if (dateRange.value && dateRange.value.length === 2) {
     filters.dateFrom = dateRange.value[0].getTime()
-    filters.dateTo = dateRange.value[1].getTime() + 24 * 60 * 60 * 1000 - 1 // 包含结束日期
+    filters.dateTo = new Date(dateRange.value[1]).setHours(23, 59, 59, 999)
   }
 
   emit('apply', filters)
@@ -148,11 +146,11 @@ function onClose() {
 }
 
 .size-sep {
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .size-unit {
-  color: #909399;
+  color: var(--pl-text-muted);
   font-size: 13px;
 }
 

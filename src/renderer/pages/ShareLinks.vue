@@ -1,6 +1,6 @@
 ﻿<template>
   <div class="share-links">
-    <div class="page-header">
+    <div class="page-header pl-page-heading">
       <div class="header-info">
         <div class="header-icon">
           <Share2 :size="20" :stroke-width="1.5" />
@@ -10,7 +10,7 @@
           <p>集中复制、打开和维护已创建的分享链接</p>
         </div>
       </div>
-      <div class="header-actions">
+      <div v-if="!openedShare" class="header-actions">
         <el-button size="small" type="primary" @click="$router.push('/batch-share')">
           <Plus :size="14" style="margin-right: 4px" />
           创建分享
@@ -27,7 +27,9 @@
     </div>
 
     <!-- Filters -->
-    <div class="filter-bar">
+    <ShareLinkBrowser v-if="openedShare" :key="`${openedShare.id}:${openedShare.share_url}`" :url="openedShare.share_url" :title="openedShare.title" :password="openedShare.password" @close="closeBrowser" @copy="onCopy(openedShare, true)" />
+
+    <div v-show="!openedShare" class="filter-bar">
       <div class="filter-group">
         <span class="filter-label">平台</span>
         <div class="filter-chips">
@@ -84,13 +86,13 @@
 
     <!-- Batch action bar -->
     <transition name="slide-fade">
-      <div v-if="selectedRows.length > 0" class="batch-bar">
+      <div v-if="!openedShare && selectedRows.length > 0" class="batch-bar">
         <div class="batch-info">
           <CheckCircle2 :size="16" />
           已选择 <strong>{{ selectedRows.length }}</strong> 条记录
         </div>
         <div class="batch-actions">
-          <el-button size="small" type="danger" plain @click="onBatchDelete">
+          <el-button size="small" type="danger" plain :disabled="selectedRows.some(row => busyRowIds.has(row.id))" @click="onBatchDelete">
             <Trash2 :size="14" style="margin-right: 4px" />
             批量删除
           </el-button>
@@ -99,9 +101,10 @@
     </transition>
 
     <!-- Table -->
-    <div class="table-card">
+    <div v-show="!openedShare" class="table-card" v-loading="loading">
       <el-table
         :data="links"
+        row-key="id"
         style="width: 100%"
         :header-cell-style="headerStyle"
         :row-style="{ height: '52px' }"
@@ -124,7 +127,7 @@
 
         <el-table-column label="分享链接" min-width="220">
           <template #default="{ row }">
-            <span class="cell-link">{{ row.share_url }}</span>
+            <button class="cell-link share-link-open" :title="row.share_url" @click="onOpen(row)">{{ row.share_url }}</button>
           </template>
         </el-table-column>
 
@@ -149,7 +152,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="260" align="center" fixed="right">
+        <el-table-column label="操作" width="292" align="center" fixed="right">
           <template #default="{ row }">
             <div class="action-btns">
               <button class="action-btn action-primary" title="复制链接和提取码" :aria-label="`复制 ${row.title || '分享记录'} 的链接和提取码`" @click="onCopy(row, true)">
@@ -160,12 +163,15 @@
                 <Link :size="14" />
                 <span>仅链接</span>
               </button>
-              <button class="action-btn" title="在浏览器中打开链接" :aria-label="`打开 ${row.title || '分享记录'} 的链接`" @click="onOpen(row)">
+              <button class="action-btn" title="在当前页打开链接" :aria-label="`在当前页打开 ${row.title || '分享记录'} 的链接`" @click="onOpen(row)">
                 <ExternalLink :size="14" />
                 <span>打开</span>
               </button>
               <span class="action-divider" aria-hidden="true"></span>
-              <button class="action-btn action-icon danger" title="删除记录" :aria-label="`删除 ${row.title || '分享记录'}`" @click="onDelete(row)">
+              <button v-if="row.status === 'active'" class="action-btn action-icon danger" title="使分享链接失效" :aria-label="`使 ${row.title || '分享记录'} 失效`" :disabled="busyRowIds.has(row.id)" @click="onCancel(row)">
+                <Link2Off :size="14" />
+              </button>
+              <button class="action-btn action-icon danger" title="删除记录" :aria-label="`删除 ${row.title || '分享记录'}`" :disabled="busyRowIds.has(row.id)" @click="onDelete(row)">
                 <Trash2 :size="14" />
               </button>
             </div>
@@ -191,7 +197,7 @@
     </div>
 
     <!-- Stats bar -->
-    <div class="stats-bar">
+    <div v-show="!openedShare" class="stats-bar">
       <div class="stat-chip">
         <Share2 :size="12" />
         共 {{ links.length }} 条记录
@@ -201,13 +207,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, computed } from 'vue'
+import { nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
-import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
-import { Share2, Download, RefreshCw, Search, Copy, Link, ExternalLink, Trash2, CheckCircle2, Plus, RotateCcw } from 'lucide-vue-next'
+import { Share2, Download, RefreshCw, Search, Copy, Link, Link2Off, ExternalLink, Trash2, CheckCircle2, Plus, RotateCcw } from 'lucide-vue-next'
 import { PLATFORM_LABELS } from '@shared/constants'
 import { formatTimestamp } from '@shared/utils'
 import { electronApi } from '../api/ipc'
+import { recordPlatformFilters as platformFilters, useRecordList } from '../composables/useRecordList'
+import { getShareBrowserUrl } from '@shared/share-browser'
+import ShareLinkBrowser from '../components/ShareLinkBrowser.vue'
 
 interface ShareLinkRow {
   id: string
@@ -224,53 +232,16 @@ interface ShareLinkRow {
   account_nickname?: string
 }
 
-const links = ref<ShareLinkRow[]>([])
+const {
+  rows: links, filters, selectedRows, loading, busyRowIds, hasActiveFilters,
+  loadData, resetFilters, rowClassName, onSelectionChange, onDelete, onBatchDelete,
+  confirmMutation, updateRow, isActive,
+} = useRecordList<ShareLinkRow>(
+  electronApi.shareList, 'links', electronApi.shareDelete, '分享记录',
+)
 const exporting = ref(false)
-const selectedRows = ref<ShareLinkRow[]>([])
-
-function onSelectionChange(rows: ShareLinkRow[]) {
-  selectedRows.value = rows
-}
-
-async function onBatchDelete() {
-  if (selectedRows.value.length === 0) return
-  try {
-    await ElMessageBox.confirm(
-      `确定要删除选中的 ${selectedRows.value.length} 条记录吗？`,
-      '批量删除',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
-    )
-  } catch { return }
-
-  let deletedCount = 0
-  for (const row of selectedRows.value) {
-    const result = await electronApi.shareDelete(row.id)
-    if (result.success) deletedCount++
-  }
-
-  if (deletedCount > 0) {
-    const ids = new Set(selectedRows.value.map(r => r.id))
-    links.value = links.value.filter(l => !ids.has(l.id))
-    selectedRows.value = []
-    ElMessage.success(`已删除 ${deletedCount} 条记录`)
-  }
-}
-
-const filters = reactive({
-  platform: '',
-  status: '',
-  keyword: '',
-})
-
-const hasActiveFilters = computed(() => Boolean(filters.platform || filters.status || filters.keyword.trim()))
-
-const platformFilters = [
-  { value: '', label: '全部' },
-  { value: 'quark', label: '夸克' },
-  { value: 'baidu', label: '百度' },
-  { value: 'uc', label: 'UC' },
-  { value: 'xunlei', label: '迅雷' },
-]
+const openedShare = ref<ShareLinkRow | null>(null)
+let browserTrigger: HTMLElement | null = null
 
 const statusFilters = [
   { value: '', label: '全部', count: 0 },
@@ -295,30 +266,6 @@ function statusLabel(status: string): string {
   return map[status] || status
 }
 
-function rowClassName({ row }: { row: ShareLinkRow }): string {
-  return selectedRows.value.some((selected) => selected.id === row.id) ? 'is-row-selected' : ''
-}
-
-function resetFilters() {
-  filters.platform = ''
-  filters.status = ''
-  filters.keyword = ''
-  loadData()
-}
-
-async function loadData() {
-  const f: Record<string, string> = {}
-  if (filters.platform) f.platform = filters.platform
-  if (filters.status) f.status = filters.status
-  if (filters.keyword) f.keyword = filters.keyword
-  const result = await electronApi.shareList(f)
-  if (result.success) {
-    links.value = result.links as ShareLinkRow[]
-  } else {
-    ElMessage.error(result.error || '加载失败')
-  }
-}
-
 function copyToClipboard(text: string) {
   navigator.clipboard.writeText(text).then(
     () => ElMessage.success('已复制到剪贴板'),
@@ -335,25 +282,38 @@ function onCopy(row: ShareLinkRow, withPwd: boolean) {
 }
 
 function onOpen(row: ShareLinkRow) {
-  window.open(row.share_url, '_blank')
+  const url = getShareBrowserUrl(row.share_url)
+  if (!url) { ElMessage.error('分享链接无效，仅支持 HTTP(S) 链接'); return }
+  browserTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  openedShare.value = { ...row, share_url: url }
 }
 
-async function onDelete(row: ShareLinkRow) {
-  try {
-    await ElMessageBox.confirm('确定要删除这条分享记录吗？', '确认删除', {
-      type: 'warning',
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-    })
-  } catch { return }
+async function closeBrowser() {
+  openedShare.value = null
+  await nextTick()
+  if (browserTrigger?.isConnected) browserTrigger.focus()
+  browserTrigger = null
+}
 
-  const result = await electronApi.shareDelete(row.id)
-  if (result.success) {
-    links.value = links.value.filter((l) => l.id !== row.id)
-    ElMessage.success('已删除')
-  } else {
-    ElMessage.error(result.error || '删除失败')
-  }
+function onCancel(row: ShareLinkRow) {
+  if (row.status !== 'active') return
+  return confirmMutation(
+    [row.id], '确定要让这个分享链接立即失效吗？此操作会同步到网盘。', '取消分享',
+    async () => {
+      try {
+        const result = await electronApi.shareCancel(row.id)
+        if (!isActive()) return
+        if (!result.success) { ElMessage.error(result.error || '取消分享失败'); return }
+        row.status = 'cancelled'
+        row.updated_at = Date.now()
+        updateRow(row.id, { status: row.status, updated_at: row.updated_at })
+        ElMessage.success('分享链接已失效')
+      } catch (error) {
+        if (isActive()) ElMessage.error('取消分享失败：' + String(error))
+      }
+    },
+    '使其失效', '返回',
+  )
 }
 
 async function onExport() {
@@ -384,11 +344,11 @@ async function onExport() {
     exporting.value = false
   }
 }
-
-onMounted(() => loadData())
 </script>
 
 <style scoped>
+.share-link-open { display: block; max-width: 100%; border: 0; background: none; padding: 0; font: inherit; text-align: left; cursor: pointer; }
+.share-link-open:focus-visible { outline: 2px solid var(--pl-primary); outline-offset: 2px; }
 .share-links {
   height: 100%;
   display: flex;
@@ -474,13 +434,13 @@ onMounted(() => loadData())
 }
 
 .filter-chip:hover {
-  background: #f7f9fc;
+  background: var(--pl-surface-subtle);
   border-color: var(--pl-border-strong);
 }
 
 .filter-chip.active {
   background: var(--pl-primary-soft);
-  border-color: #b9cdfa;
+  border-color: var(--pl-primary-border);
   color: var(--pl-primary-hover);
 }
 
@@ -492,49 +452,49 @@ onMounted(() => loadData())
   height: 18px;
   padding: 0 4px;
   border-radius: 4px;
-  background: #f2f4f7;
-  font-size: 11px;
+  background: var(--pl-surface-subtle);
+  font-size: var(--pl-font-xs);
   font-weight: 600;
 }
 
 .table-card {
   flex: 1;
   overflow: auto;
-  background: #ffffff;
+  background: var(--pl-surface);
   border-radius: var(--pl-radius-card);
   border: 1px solid var(--pl-border);
   box-shadow: var(--pl-shadow-card);
 }
 
 :deep(.el-table) {
-  --el-table-border-color: #f3f4f6;
-  --el-table-row-hover-bg-color: #f9fafb;
+  --el-table-border-color: var(--pl-hover);
+  --el-table-row-hover-bg-color: var(--pl-surface-subtle);
 }
 
 :deep(.el-table th.el-table__cell) {
-  background: #f9fafb !important;
+  background: var(--pl-surface-subtle) !important;
 }
 
 :deep(.el-table td.el-table__cell) {
-  border-bottom: 1px solid #f3f4f6;
+  border-bottom: 1px solid var(--pl-hover);
 }
 
 .platform-badge {
   display: inline-block;
   padding: 2px 8px;
   border-radius: 4px;
-  font-size: 11px;
+  font-size: var(--pl-font-xs);
   font-weight: 500;
 }
 
 .platform-badge.quark {
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--pl-primary-soft);
+  color: var(--pl-primary);
 }
 
 .platform-badge.baidu {
-  background: #fef2f2;
-  color: #ef4444;
+  background: var(--pl-danger-soft);
+  color: var(--pl-danger);
 }
 
 .platform-badge.uc {
@@ -543,52 +503,52 @@ onMounted(() => loadData())
 }
 
 .platform-badge.xunlei {
-  background: #ede9fe;
-  color: #7c3aed;
+  background: var(--pl-platform-aliyun-soft);
+  color: var(--pl-platform-aliyun);
 }
 
 .cell-main {
   font-size: 13px;
-  color: #1f2937;
+  color: var(--pl-text);
 }
 
 .cell-link {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--pl-text-secondary);
   word-break: break-all;
 }
 
 .cell-muted {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--pl-text-muted);
 }
 
 .status-badge {
   display: inline-block;
   padding: 2px 8px;
   border-radius: 4px;
-  font-size: 11px;
+  font-size: var(--pl-font-xs);
   font-weight: 500;
 }
 
 .status-badge.active {
-  background: #f0fdf4;
-  color: #22c55e;
+  background: var(--pl-success-soft);
+  color: var(--pl-success);
 }
 
 .status-badge.expired {
-  background: #fef2f2;
-  color: #ef4444;
+  background: var(--pl-danger-soft);
+  color: var(--pl-danger);
 }
 
 .status-badge.cancelled {
-  background: #f3f4f6;
-  color: #6b7280;
+  background: var(--pl-hover);
+  color: var(--pl-text-secondary);
 }
 
 .status-badge.failed {
-  background: #fef2f2;
-  color: #ef4444;
+  background: var(--pl-danger-soft);
+  color: var(--pl-danger);
 }
 
 .action-btns {
@@ -607,19 +567,19 @@ onMounted(() => loadData())
   border: none;
   background: transparent;
   border-radius: 6px;
-  color: #9ca3af;
+  color: var(--pl-text-muted);
   cursor: pointer;
   transition: all 0.15s;
 }
 
 .action-btn:hover {
-  background: #f3f4f6;
-  color: #6b7280;
+  background: var(--pl-hover);
+  color: var(--pl-text-secondary);
 }
 
 .action-btn.danger:hover {
-  background: #fef2f2;
-  color: #ef4444;
+  background: var(--pl-danger-soft);
+  color: var(--pl-danger);
 }
 
 .table-empty {
@@ -627,13 +587,18 @@ onMounted(() => loadData())
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 48px 0;
-  color: #d1d5db;
+  width: 100%;
+  max-width: 560px;
+  text-align: center;
+  padding: 48px 16px;
+  color: var(--pl-border);
 }
 
 .table-empty p {
+  margin: 0;
   font-size: 13px;
-  color: #9ca3af;
+  line-height: 1.7;
+  color: var(--pl-text-muted, var(--pl-text-muted));
 }
 
 /* ── Batch bar ── */
@@ -642,8 +607,8 @@ onMounted(() => loadData())
   align-items: center;
   justify-content: space-between;
   padding: 10px 16px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
+  background: var(--pl-primary-soft);
+  border: 1px solid var(--pl-primary-border);
   border-radius: 12px;
 }
 .batch-info {
@@ -651,7 +616,7 @@ onMounted(() => loadData())
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  color: #3b82f6;
+  color: var(--pl-primary);
 }
 .batch-actions {
   display: flex;
@@ -672,9 +637,9 @@ onMounted(() => loadData())
   align-items: center;
   gap: 16px;
   padding: 10px 16px;
-  background: #f9fafb;
+  background: var(--pl-surface-subtle);
   border-radius: 8px;
-  border: 1px solid #f3f4f6;
+  border: 1px solid var(--pl-hover);
 }
 
 .stat-chip {
@@ -682,7 +647,7 @@ onMounted(() => loadData())
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--pl-text-secondary);
 }
 
 /* Interactive records workspace */
@@ -720,7 +685,7 @@ onMounted(() => loadData())
 .filter-label {
   flex-shrink: 0;
   color: var(--pl-text-muted);
-  font-size: 11px;
+  font-size: var(--pl-font-xs);
   font-weight: 600;
 }
 
@@ -776,7 +741,7 @@ onMounted(() => loadData())
   align-items: flex-end;
   gap: 2px;
   color: var(--pl-text-muted);
-  font-size: 11px;
+  font-size: var(--pl-font-xs);
 }
 
 .clear-filter {
@@ -787,7 +752,7 @@ onMounted(() => loadData())
   border: 0;
   background: transparent;
   color: var(--pl-primary);
-  font-size: 11px;
+  font-size: var(--pl-font-xs);
   cursor: pointer;
 }
 
@@ -822,12 +787,12 @@ onMounted(() => loadData())
 }
 
 :deep(.el-table td.el-table__cell) {
-  border-bottom-color: #eef1f5;
+  border-bottom-color: var(--pl-surface-subtle);
   transition: background 150ms ease, box-shadow 150ms ease;
 }
 
 :deep(.el-table__row:hover > td.el-table__cell) {
-  background: #f3f7ff !important;
+  background: var(--pl-primary-soft) !important;
 }
 
 :deep(.el-table__row.is-row-selected > td.el-table__cell) {
@@ -896,7 +861,7 @@ onMounted(() => loadData())
   background: transparent;
   color: var(--pl-text-secondary);
   border-radius: var(--pl-radius-sm);
-  font-size: 11px;
+  font-size: var(--pl-font-xs);
   font-weight: 600;
 }
 
@@ -955,7 +920,7 @@ onMounted(() => loadData())
   margin-bottom: var(--pl-space-1);
   border-radius: 18px;
   background: var(--pl-primary-soft);
-  color: #8fb2f4;
+  color: var(--pl-primary-border);
 }
 
 .table-empty strong {

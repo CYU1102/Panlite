@@ -1,6 +1,6 @@
 <template>
   <div class="global-search-page">
-    <header class="page-header">
+    <header class="page-header pl-page-heading">
       <div class="header-icon"><Search :size="20" /></div>
       <div class="header-copy">
         <h2>全局搜索</h2>
@@ -22,10 +22,12 @@
         >
           <template #prefix><Search :size="16" /></template>
         </el-input>
-        <el-button type="primary" size="large" :loading="searching" @click="runSearch()">
-          搜索全部账号
+        <el-button type="primary" size="large" :loading="searching" :disabled="!keyword.trim() || searchTargetCount === 0" @click="runSearch()">
+          搜索 {{ searchTargetCount }} 个账号
         </el-button>
       </div>
+
+      <p class="search-scope" aria-live="polite">搜索范围：{{ selectedAccountIds.length || selectedPlatforms.length ? '当前筛选范围内' : '全部' }} {{ searchTargetCount }} 个有效网盘账号 · 按文件名称查找</p>
 
       <div class="filter-grid">
         <label class="filter-field">
@@ -81,13 +83,13 @@
             <span><Bookmark :size="14" />保存的搜索</span>
           </div>
           <div v-if="savedSearches.length === 0" class="collection-empty">还没有保存条件</div>
-          <button v-for="saved in savedSearches" :key="saved.id" class="collection-item" @click="applyAndSearch(saved.query)">
-            <span class="collection-copy">
+          <div v-for="saved in savedSearches" :key="saved.id" class="collection-item">
+            <button type="button" class="collection-open" @click="applyAndSearch(saved.query)"><span class="collection-copy">
               <strong>{{ saved.name }}</strong>
               <small>{{ describeQuery(saved.query) }}</small>
-            </span>
-            <span class="remove-button" title="删除" @click.stop="removeSavedSearch(saved.id)"><Trash2 :size="13" /></span>
-          </button>
+            </span></button>
+            <button type="button" class="remove-button" :aria-label="`删除搜索条件：${saved.name}`" title="删除" @click="removeSavedSearch(saved.id)"><Trash2 :size="13" /></button>
+          </div>
         </div>
 
         <div class="collection-section history-section">
@@ -159,21 +161,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { Bookmark, BookmarkPlus, File, Folder, History, Search, SearchX, Trash2 } from 'lucide-vue-next'
-import type { FileItem, Platform } from '@shared/types'
+import type { Platform } from '@shared/types'
 import { PLATFORM_LABELS } from '@shared/constants'
-import type {
-  GlobalSearchFailure,
-  GlobalSearchFilters,
-  GlobalSearchHistoryEntry,
-  GlobalSearchQuery,
-  GlobalSearchResult,
-  SavedGlobalSearch,
-} from '../../main/global-search'
+import {
+  addGlobalSearchHistory, upsertSavedGlobalSearch,
+  type GlobalSearchFailure, type GlobalSearchFilters, type GlobalSearchHistoryEntry,
+  type GlobalSearchQuery, type GlobalSearchResult, type SavedGlobalSearch,
+} from '@shared/global-search'
 import { electronApi } from '../api/ipc'
+import { plainIpcData } from '../api/plain-ipc-data'
+import { useLatestRequest } from '../composables/useLatestRequest'
 import { useAccountStore } from '../stores/account'
 
 const HISTORY_KEY = 'panlite:global-search-history:v1'
@@ -181,7 +182,7 @@ const SAVED_KEY = 'panlite:saved-global-searches:v1'
 const HISTORY_LIMIT = 30
 const MB = 1024 * 1024
 
-const platformOptions: Platform[] = ['quark', 'baidu', 'uc', 'xunlei']
+const platformOptions: Platform[] = ['quark', 'baidu', 'uc', 'xunlei', 'webdav', 'aliyun', 'pan123', 'aliyun_web']
 const fileTypeOptions = [
   { label: '文件夹', value: 'folder' },
   { label: '视频', value: 'video' },
@@ -206,10 +207,30 @@ const failures = ref<GlobalSearchFailure[]>([])
 const searchedAccountCount = ref(0)
 const history = ref<GlobalSearchHistoryEntry[]>(readStoredArray(HISTORY_KEY))
 const savedSearches = ref<SavedGlobalSearch[]>(readStoredArray(SAVED_KEY))
+const searchRequest = useLatestRequest()
 
 const availableAccounts = computed(() => accountStore.accounts.filter((account) => (
   selectedPlatforms.value.length === 0 || selectedPlatforms.value.includes(account.platform)
 )))
+const searchQuery = computed(currentQuery)
+const searchTargetCount = computed(() => searchAccounts(searchQuery.value.filters).length)
+
+watch(() => JSON.stringify(searchQuery.value), () => {
+  searchRequest.invalidate()
+  searching.value = false
+  hasSearched.value = false
+  results.value = []
+  failures.value = []
+  searchedAccountCount.value = 0
+}, { flush: 'sync' })
+
+function searchAccounts({ accountIds, platforms }: GlobalSearchFilters) {
+  return accountStore.accounts.filter(account => (
+    account.status === 'active'
+    && (!accountIds?.length || accountIds.includes(account.id))
+    && (!platforms?.length || platforms.includes(account.platform))
+  ))
+}
 
 function readStoredArray<T>(key: string): T[] {
   try {
@@ -262,7 +283,7 @@ async function applyAndSearch(query: GlobalSearchQuery): Promise<void> {
 }
 
 async function runSearch(queryOverride?: GlobalSearchQuery): Promise<void> {
-  const query = queryOverride || currentQuery()
+  const query = queryOverride ? plainIpcData(queryOverride) : searchQuery.value
   if (!query.keyword) {
     ElMessage.warning('请输入搜索关键词')
     return
@@ -273,51 +294,36 @@ async function runSearch(queryOverride?: GlobalSearchQuery): Promise<void> {
     return
   }
 
-  const accountIdFilter = query.filters.accountIds?.length ? new Set(query.filters.accountIds) : null
-  const platformFilter = query.filters.platforms?.length ? new Set(query.filters.platforms) : null
-  const targetAccounts = accountStore.accounts.filter((account) => (
-    account.status === 'active'
-    && (!accountIdFilter || accountIdFilter.has(account.id))
-    && (!platformFilter || platformFilter.has(account.platform))
-  ))
+  const targetAccounts = searchAccounts(query.filters)
   if (targetAccounts.length === 0) {
     ElMessage.warning('没有可搜索的有效账号')
     return
   }
 
   searching.value = true
+  const request = searchRequest.start()
   failures.value = []
+  const { accountIds: _accountIds, platforms: _platforms, ...fileFilters } = query.filters
   try {
-    const settled = await Promise.all(targetAccounts.map(async (account) => {
-      try {
-        const response = await electronApi.searchFiles(account.id, query.keyword, {
-          minSize: query.filters.minSize,
-          maxSize: query.filters.maxSize,
-          fileTypes: query.filters.fileTypes,
-          dateFrom: query.filters.dateFrom,
-          dateTo: query.filters.dateTo,
-        })
-        if (!response.success) throw new Error(response.error || '搜索失败')
-        return {
-          files: (response.files as FileItem[]).map((file) => ({ ...file, accountNickname: account.nickname })),
-          failure: null,
-        }
-      } catch (error) {
-        return {
-          files: [] as GlobalSearchResult[],
-          failure: {
-            accountId: account.id,
-            accountNickname: account.nickname,
-            platform: account.platform,
-            error: error instanceof Error ? error.message : String(error),
-          } satisfies GlobalSearchFailure,
-        }
-      }
+    const settled = await Promise.allSettled(targetAccounts.map(async (account) => {
+      const response = await electronApi.searchFiles(account.id, query.keyword, fileFilters)
+      if (!response.success) throw new Error(response.error || '搜索失败')
+      return response.files.map(file => ({ ...file, accountNickname: account.nickname }))
     }))
 
-    results.value = settled.flatMap((item) => item.files)
+    if (!searchRequest.isCurrent(request)) return
+    results.value = settled.flatMap(item => item.status === 'fulfilled' ? item.value : [])
       .sort((left, right) => right.updatedAt - left.updatedAt)
-    failures.value = settled.flatMap((item) => item.failure ? [item.failure] : [])
+    failures.value = settled.flatMap((item, index) => {
+      if (item.status === 'fulfilled') return []
+      const { id, nickname, platform } = targetAccounts[index]
+      return [{
+        accountId: id,
+        accountNickname: nickname,
+        platform,
+        error: item.reason instanceof Error ? item.reason.message : String(item.reason),
+      }]
+    })
     searchedAccountCount.value = targetAccounts.length
     hasSearched.value = true
     const entry: GlobalSearchHistoryEntry = {
@@ -327,16 +333,15 @@ async function runSearch(queryOverride?: GlobalSearchQuery): Promise<void> {
       failureCount: failures.value.length,
       createdAt: Date.now(),
     }
-    const queryKey = JSON.stringify(query)
-    history.value = [entry, ...history.value.filter((item) => JSON.stringify(item.query) !== queryKey)].slice(0, HISTORY_LIMIT)
+    history.value = addGlobalSearchHistory(history.value, entry, HISTORY_LIMIT)
     persistCollections()
   } finally {
-    searching.value = false
+    if (searchRequest.isCurrent(request)) searching.value = false
   }
 }
 
 async function saveCurrentSearch(): Promise<void> {
-  const query = currentQuery()
+  const query = searchQuery.value
   if (!query.keyword) return
   try {
     const { value } = await ElMessageBox.prompt('为当前搜索条件命名', '保存搜索', {
@@ -347,13 +352,13 @@ async function saveCurrentSearch(): Promise<void> {
       cancelButtonText: '取消',
     })
     const now = Date.now()
-    savedSearches.value = [{
+    savedSearches.value = upsertSavedGlobalSearch(savedSearches.value, {
       id: createId('saved'),
       name: value.trim(),
       query,
       createdAt: now,
       updatedAt: now,
-    }, ...savedSearches.value]
+    })
     persistCollections()
     ElMessage.success('搜索条件已保存')
   } catch {}
@@ -408,10 +413,10 @@ onMounted(async () => {
 .search-panel { display: grid; gap: var(--pl-space-4); padding: var(--pl-space-5); background: var(--pl-surface); border: 1px solid var(--pl-border); border-radius: var(--pl-radius-card); box-shadow: var(--pl-shadow-card); }
 .keyword-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--pl-space-3); }
 .filter-grid { display: grid; grid-template-columns: .8fr 1.2fr 1fr 1.2fr 1.45fr; gap: var(--pl-space-3); align-items: end; }
-.filter-field { min-width: 0; display: grid; gap: 6px; color: var(--pl-text-secondary); font-size: 11px; font-weight: 600; }
+.filter-field { min-width: 0; display: grid; gap: 6px; color: var(--pl-text-secondary); font-size: var(--pl-font-xs); font-weight: 600; }
 .filter-field :deep(.el-select), .filter-field :deep(.el-date-editor) { width: 100%; }
 .size-inputs { min-width: 0; display: flex; align-items: center; gap: 5px; color: var(--pl-text-muted); }
-.size-inputs :deep(.el-input-number) { min-width: 0; width: 50%; }
+.size-inputs :deep(.el-input-number) { flex: 1; min-width: 0; width: auto; }
 .content-grid { min-height: 0; flex: 1; display: grid; grid-template-columns: 245px minmax(0, 1fr); gap: var(--pl-space-4); }
 .collections-panel, .results-panel { min-height: 0; background: var(--pl-surface); border: 1px solid var(--pl-border); border-radius: var(--pl-radius-card); box-shadow: var(--pl-shadow-card); }
 .collections-panel { overflow-y: auto; padding: var(--pl-space-3); }
@@ -419,21 +424,23 @@ onMounted(async () => {
 .history-section { margin-top: var(--pl-space-4); padding-top: var(--pl-space-4); border-top: 1px solid var(--pl-border); }
 .section-title { min-height: 28px; display: flex; align-items: center; justify-content: space-between; padding: 0 5px; color: var(--pl-text); font-size: 12px; font-weight: 700; }
 .section-title span { display: flex; align-items: center; gap: 6px; }
-.section-title button { color: var(--pl-text-muted); background: transparent; border: 0; cursor: pointer; font-size: 11px; }
+.section-title button { color: var(--pl-text-muted); background: transparent; border: 0; cursor: pointer; font-size: var(--pl-font-xs); }
 .collection-item { width: 100%; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 9px 10px; color: var(--pl-text); background: transparent; border: 0; border-radius: var(--pl-radius-control); text-align: left; cursor: pointer; }
 .collection-item:hover { background: var(--pl-primary-soft); }
 .collection-copy { min-width: 0; flex: 1; display: grid; gap: 3px; }
 .collection-copy strong, .collection-copy small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .collection-copy strong { font-size: 12px; font-weight: 600; }
-.collection-copy small { color: var(--pl-text-muted); font-size: 10px; }
-.remove-button { width: 24px; height: 24px; display: grid; flex: 0 0 auto; place-items: center; color: var(--pl-text-muted); border-radius: 7px; }
+.collection-copy small { color: var(--pl-text-muted); font-size: var(--pl-font-xs); }
+.collection-open { display: flex; flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.search-scope { margin-top: 10px; font-size: var(--pl-font-xs); color: var(--pl-text-secondary); line-height: 1.5; }
+.remove-button { width: 24px; height: 24px; display: grid; flex: 0 0 auto; place-items: center; color: var(--pl-text-secondary); border: 0; background: transparent; cursor: pointer; border-radius: 7px; }
 .remove-button:hover { color: var(--pl-danger); background: var(--pl-danger-soft); }
-.collection-empty { padding: 14px 8px; color: var(--pl-text-muted); font-size: 11px; text-align: center; }
+.collection-empty { padding: 14px 8px; color: var(--pl-text-muted); font-size: var(--pl-font-xs); text-align: center; }
 .results-panel { overflow: hidden; display: flex; flex-direction: column; }
 .results-header { min-height: 52px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 var(--pl-space-5); border-bottom: 1px solid var(--pl-border); }
 .results-header > div { display: flex; align-items: baseline; gap: 9px; }
 .results-header strong { color: var(--pl-text); font-size: 13px; }
-.results-header span { color: var(--pl-text-muted); font-size: 11px; }
+.results-header span { color: var(--pl-text-muted); font-size: var(--pl-font-xs); }
 .failure-alert { margin: 10px 12px 0; width: auto; }
 .results-panel :deep(.el-table) { flex: 1; }
 .file-cell { min-width: 0; display: flex; align-items: center; gap: 8px; }
@@ -443,7 +450,7 @@ onMounted(async () => {
 .platform-tag { margin-left: 7px; }
 .empty-results { min-height: 260px; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--pl-text-muted); }
 .empty-results strong { color: var(--pl-text-secondary); font-size: 13px; }
-.empty-results span { font-size: 11px; }
+.empty-results span { font-size: var(--pl-font-xs); }
 @media (max-width: 1100px) {
   .filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .date-field { grid-column: span 2; }

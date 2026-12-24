@@ -223,7 +223,12 @@ async function startUpload() {
   try {
     const result = await electronApi.uploadFiles({
       accountId: props.account.id,
-      files: fileList.value,
+      files: fileList.value.map((file) => ({
+        localPath: file.localPath,
+        fileName: file.fileName,
+        fileSize: file.fileSize,
+        ...(file.relativePath !== undefined ? { relativePath: file.relativePath } : {}),
+      })),
       targetDirId: props.targetDirId,
       conflictPolicy: conflictPolicy.value,
     })
@@ -235,8 +240,8 @@ async function startUpload() {
     } else {
       ElMessage.error(result.error || '创建上传任务失败')
     }
-  } catch {
-    ElMessage.error('创建上传任务失败')
+  } catch (error) {
+    ElMessage.error('创建上传任务失败: ' + (error instanceof Error ? error.message : String(error)))
   } finally {
     uploading.value = false
   }
@@ -253,7 +258,7 @@ function onClose() {
 <style scoped>
 .target-info {
   padding: 12px 16px;
-  background: #f5f7fa;
+  background: var(--pl-surface-subtle);
   border-radius: 8px;
   margin-bottom: 16px;
 }
@@ -263,7 +268,7 @@ function onClose() {
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  color: #606266;
+  color: var(--pl-text-secondary);
 }
 
 .target-item + .target-item {
@@ -271,11 +276,11 @@ function onClose() {
 }
 
 .target-label {
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .target-value {
-  color: #303133;
+  color: var(--pl-text);
   font-weight: 500;
 }
 
@@ -290,11 +295,11 @@ function onClose() {
 }
 
 .drop-zone {
-  border: 2px dashed #dcdfe6;
+  border: 2px dashed var(--pl-border);
   border-radius: 12px;
   padding: 40px;
   text-align: center;
-  color: #909399;
+  color: var(--pl-text-muted);
   transition: all 0.3s;
   cursor: pointer;
 }
@@ -305,9 +310,9 @@ function onClose() {
 }
 
 .drop-zone.drag-over {
-  border-color: #409eff;
+  border-color: var(--pl-primary);
   background: #ecf5ff;
-  color: #409eff;
+  color: var(--pl-primary);
 }
 
 .drop-zone svg {
@@ -329,7 +334,7 @@ function onClose() {
   align-items: center;
   margin-bottom: 12px;
   font-size: 13px;
-  color: #606266;
+  color: var(--pl-text-secondary);
 }
 
 .file-item {
@@ -337,7 +342,7 @@ function onClose() {
   align-items: center;
   gap: 12px;
   padding: 8px 0;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--pl-surface-subtle);
 }
 
 .file-icon {
@@ -353,7 +358,7 @@ function onClose() {
 .file-name {
   display: block;
   font-size: 13px;
-  color: #303133;
+  color: var(--pl-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -361,7 +366,7 @@ function onClose() {
 
 .file-size {
   font-size: 12px;
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .options {
@@ -373,7 +378,7 @@ function onClose() {
 
 .option-label {
   font-size: 13px;
-  color: #606266;
+  color: var(--pl-text-secondary);
 }
 /* Light workflow layout */
 .target-info {
@@ -386,12 +391,12 @@ function onClose() {
   border-radius: 12px;
 }
 .target-item { gap: 12px; color: var(--pl-text-secondary); }
-.target-label { min-width: 58px; color: var(--pl-text-muted); font-size: 11px; font-weight: 600; }
+.target-label { min-width: 58px; color: var(--pl-text-muted); font-size: var(--pl-font-xs); font-weight: 600; }
 .target-value { color: var(--pl-text); font-size: 13px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .section-heading div { display: flex; flex-direction: column; gap: 2px; }
 .section-heading strong { color: var(--pl-text); font-size: 13px; }
-.section-heading span { color: var(--pl-text-muted); font-size: 11px; }
+.section-heading span { color: var(--pl-text-muted); font-size: var(--pl-font-xs); }
 .select-buttons { gap: 8px; margin-bottom: 12px; }
 .drop-zone {
   display: flex;
@@ -432,15 +437,15 @@ function onClose() {
 .drop-icon svg { margin: 0; }
 .drop-zone p { margin: 2px 0 0; color: var(--pl-text-secondary); font-size: 13px; }
 .drop-zone p strong { color: var(--pl-primary); font-weight: 600; }
-.drop-zone > span:last-child { color: var(--pl-text-muted); font-size: 11px; }
+.drop-zone > span:last-child { color: var(--pl-text-muted); font-size: var(--pl-font-xs); }
 .file-list { padding: 12px; margin-bottom: 18px; background: var(--pl-surface-subtle); border: 1px solid var(--pl-border); border-radius: 12px; }
 .file-list-header { margin-bottom: 9px; color: var(--pl-text-secondary); font-size: 12px; font-weight: 600; }
 .file-item { gap: 10px; padding: 9px 4px; border-bottom-color: var(--pl-border); }
 .file-icon { width: 30px; height: 30px; display: grid; place-items: center; color: var(--pl-primary); background: var(--pl-primary-soft); border-radius: 9px; }
 .file-name { color: var(--pl-text); font-size: 12px; }
-.file-size { color: var(--pl-text-muted); font-size: 11px; }
+.file-size { color: var(--pl-text-muted); font-size: var(--pl-font-xs); }
 .options { align-items: flex-start; gap: 14px; margin-top: 2px; }
 .options > div { display: flex; flex-direction: column; gap: 2px; min-width: 100px; }
 .option-label { color: var(--pl-text); font-size: 12px; font-weight: 600; }
-.option-hint { color: var(--pl-text-muted); font-size: 11px; }
+.option-hint { color: var(--pl-text-muted); font-size: var(--pl-font-xs); }
 </style>

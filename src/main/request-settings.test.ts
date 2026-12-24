@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { DEFAULT_REQUEST_SETTINGS } from '../shared/request-settings'
 import {
-  DEFAULT_REQUEST_SETTINGS,
   configureRequestSettings,
   getRequestSettings,
   normalizeRequestSetting,
