@@ -22,6 +22,7 @@ export function registerDocumentWorkflowIpc(ipc: IpcRegistrar): void {
   handle(AI_WORKFLOW_CHANNELS.start, input => getDocumentWorkflowRuntime().start(input))
   handle(AI_WORKFLOW_CHANNELS.resume, id => getDocumentWorkflowRuntime().resume(id))
   handle(AI_WORKFLOW_CHANNELS.cancel, id => getDocumentWorkflowRuntime().cancel(id))
+  handle(AI_WORKFLOW_CHANNELS.remove, id => { getDocumentWorkflowRuntime().deleteRun(String(id || '')); return null })
   handle(AI_WORKFLOW_CHANNELS.templates, () => getDocumentWorkflowRuntime().store.templates())
   handle(AI_WORKFLOW_CHANNELS.saveTemplate, input => getDocumentWorkflowRuntime().store.saveTemplate(input))
   handle(AI_WORKFLOW_CHANNELS.deleteTemplate, id => { getDocumentWorkflowRuntime().store.deleteTemplate(id); return null })

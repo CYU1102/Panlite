@@ -1,3 +1,4 @@
+import { readBaiduWebLogin } from './baidu-qr-login'
 import { BrowserWindow, session, ipcMain } from 'electron'
 import { join } from 'path'
 import log from 'electron-log'
@@ -375,69 +376,26 @@ export async function openBaiduLoginWindow(parentWindow: BrowserWindow): Promise
       `).catch(() => {})
     })
 
-    const baiduSession = session.fromPartition('persist:baidu-login')
-
+    let checking = false
     const onConfirm = async (event: Electron.IpcMainEvent) => {
-      if (!isLoginConfirmFromWindow(event, loginWindow)) return
-      if (resolved) return
-      try {
-        const userAgent = loginWindow.webContents.getUserAgent()
-        const allCookies = await baiduSession.cookies.get({})
-        const cookieStr = allCookies
-          .filter((c) => c.domain?.includes('baidu.com'))
-          .map((c) => `${c.name}=${c.value}`)
-          .join('; ')
-
-        if (cookieStr.length < 50) {
-          loginWindow.webContents.executeJavaScript(`
-            var btn = document.getElementById('__panlite_login_btn');
-            if (btn) { btn.innerHTML = '❌ 未检测到登录'; btn.style.background = '#ef4444'; }
-            setTimeout(function() { if (btn) { btn.innerHTML = '✅ 我已登录完成'; btn.style.background = '#22c55e'; } }, 3000);
-          `).catch(() => {})
-          return
-        }
-
-        // 从页面提取真实昵称
-        let nickname = '百度用户'
-        try {
-          nickname = await loginWindow.webContents.executeJavaScript(`
-            (function() {
-              // 百度网盘页面上的用户名元素
-              var el = document.querySelector('.user-name')
-                || document.querySelector('[class*="nickname"]')
-                || document.querySelector('[class*="username"]')
-                || document.querySelector('.header-user-name')
-                || document.querySelector('[class*="user"] [class*="name"]')
-                || document.querySelector('[class*="uname"]')
-                || document.querySelector('.personal-name');
-              if (el && el.textContent.trim()) return el.textContent.trim();
-              // 尝试从页面变量获取
-              try {
-                if (window.__INITIAL_STATE__ && window.__INITIAL_STATE__.user) {
-                  return window.__INITIAL_STATE__.user.username || window.__INITIAL_STATE__.user.nickname || '';
-                }
-              } catch(e) {}
-              // 尝试从 cookie 获取用户名
-              try {
-                var match = document.cookie.match(/STOKEN=([^;]+)/);
-                if (match) return '百度用户';
-              } catch(e) {}
-              return '';
-            })()
-          `)
-          if (!nickname) nickname = '百度用户'
-          log.info('Baidu login: extracted nickname:', nickname)
-        } catch {
-          log.info('Baidu login: could not extract nickname from page')
-        }
-
-        resolved = true
-        ipcMain.removeListener('__login_confirm', onConfirm)
-        loginWindow.close()
-        resolve({ success: true, cookies: cookieStr, userAgent, nickname })
-      } catch (err) {
-        log.error('Baidu login confirm error:', String(err))
+      if (resolved || checking || !isLoginConfirmFromWindow(event, loginWindow)) return
+      checking = true
+      const account = await readBaiduWebLogin(loginWindow.webContents).catch(() => null)
+      checking = false
+      if (resolved || loginWindow.isDestroyed()) return
+      if (!account) {
+        void loginWindow.webContents.executeJavaScript(`
+          var btn = document.getElementById('__panlite_login_btn')
+          if (btn) {
+            btn.innerText = '未能验证百度网盘登录，请重试'
+            btn.style.background = '#ef4444'
+          }
+        `).catch(() => {})
+        return
       }
+      resolved = true
+      loginWindow.close()
+      resolve({ success: true, ...account })
     }
 
     ipcMain.on('__login_confirm', onConfirm)

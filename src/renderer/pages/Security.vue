@@ -1,11 +1,11 @@
 <template>
   <div class="security-page">
-    <div class="page-header">
+    <div class="page-header pl-page-heading">
       <div class="header-info">
         <div class="header-icon"><ShieldCheck :size="21" :stroke-width="1.6" /></div>
         <div>
           <h2>安全中心</h2>
-          <p>管理应用锁、自动锁定与本地凭据保护</p>
+          <p>设置应用锁密码、自动锁定，查看账号本机加密状态</p>
         </div>
       </div>
       <el-tag :type="statusTag.type" effect="light">{{ statusTag.label }}</el-tag>
@@ -13,8 +13,8 @@
 
     <el-alert
       v-if="!bridgeAvailable"
-      title="安全模块尚未接入主进程"
-      description="页面已准备好；注册 appLock IPC 与 preload 桥接后即可启用设置。"
+      title="当前环境暂不可用"
+      description="应用锁与安全设置仅在桌面客户端环境中可用。"
       type="warning"
       :closable="false"
       show-icon
@@ -54,7 +54,7 @@
           <div v-if="lockState.enabled" class="setting-row">
             <div class="setting-label">
               <span class="label-text">关闭应用锁</span>
-              <span class="label-hint">关闭后不会删除保险箱中已加密的凭据</span>
+              <span class="label-hint">关闭后不会删除已保存的网盘账号登录信息</span>
             </div>
             <el-button type="danger" plain :disabled="!bridgeAvailable" @click="disableDialogVisible = true">关闭应用锁</el-button>
           </div>
@@ -73,7 +73,7 @@
           <div class="setting-row">
             <div class="setting-label">
               <span class="label-text">无操作锁定时间</span>
-              <span class="label-hint">用户活动由主进程统一更新，避免只依赖当前页面</span>
+              <span class="label-hint">在应用内任意页面的操作都会自动重置倒计时</span>
             </div>
             <el-select
               v-model="selectedAutoLockMs"
@@ -91,8 +91,8 @@
         <div class="card-header">
           <div class="card-icon"><Vault :size="17" /></div>
           <div>
-            <h3>凭据保险箱</h3>
-            <p>Cookie、Token 与密码使用带版本的认证加密 envelope 保存</p>
+            <h3>账号加密存储</h3>
+            <p>网盘登录信息与密码均在本机通过 AES-256-GCM 加密保存</p>
           </div>
         </div>
         <div class="vault-summary">
@@ -101,17 +101,17 @@
             <strong>AES-256-GCM</strong>
           </div>
           <div class="summary-item">
-            <span>数据完整性</span>
-            <strong>已认证</strong>
+            <span>防篡改校验</span>
+            <strong>已开启</strong>
           </div>
           <div class="summary-item">
             <span>日志保护</span>
-            <strong>敏感字段脱敏</strong>
+            <strong>敏感信息脱敏</strong>
           </div>
         </div>
         <div class="security-note">
           <CircleCheck :size="15" />
-          <span>保险箱 API 不接受日志对象，也不会记录密钥、明文或解密后的凭据。</span>
+          <span>应用日志不会记录密钥、密码或明文登录信息，所有凭据仅留在本机。</span>
         </div>
       </section>
     </div>
@@ -228,7 +228,7 @@ const enableForm = reactive({ password: '', confirmPassword: '', autoLockMs: 5 *
 const changeForm = reactive({ currentPassword: '', newPassword: '', confirmPassword: '' })
 
 const statusTag = computed<{ label: string; type: 'info' | 'success' | 'warning' | 'danger' }>(() => {
-  if (!bridgeAvailable.value) return { label: '待接线', type: 'warning' }
+  if (!bridgeAvailable.value) return { label: '暂不可用', type: 'warning' }
   if (!lockState.enabled) return { label: '未启用', type: 'info' }
   if (lockState.status === 'unlocked') return { label: '已解锁', type: 'success' }
   if (lockState.status === 'cooldown') return { label: '暂时锁定', type: 'danger' }
@@ -255,7 +255,7 @@ function assertPassword(password: string, confirmation: string): boolean {
 }
 
 async function invoke(operation: (() => Promise<unknown>) | undefined): Promise<void> {
-  if (!operation) throw new Error('安全模块尚未接入主进程')
+  if (!operation) throw new Error('当前环境暂不支持应用锁设置')
   const result = await operation()
   if (result && typeof result === 'object' && 'success' in result && !(result as { success: boolean }).success) {
     throw new Error(String((result as { error?: string }).error || '操作失败'))

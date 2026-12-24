@@ -164,7 +164,7 @@ function onClose() {
   align-items: center;
   margin-bottom: 12px;
   font-size: 13px;
-  color: #606266;
+  color: var(--pl-text-secondary);
 }
 
 .file-item {
@@ -172,7 +172,7 @@ function onClose() {
   align-items: center;
   gap: 12px;
   padding: 8px 0;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--pl-surface-subtle);
 }
 
 .file-icon {
@@ -188,7 +188,7 @@ function onClose() {
 .file-name {
   display: block;
   font-size: 13px;
-  color: #303133;
+  color: var(--pl-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -196,7 +196,7 @@ function onClose() {
 
 .file-size {
   font-size: 12px;
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .dir-select {
@@ -207,7 +207,7 @@ function onClose() {
 
 .dir-label {
   font-size: 13px;
-  color: #606266;
+  color: var(--pl-text-secondary);
   white-space: nowrap;
 }
 

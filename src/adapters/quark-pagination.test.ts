@@ -42,7 +42,8 @@ describe.each(['listFiles', 'searchFiles'] as const)('Quark %s pagination', meth
     await expect(run()).rejects.toThrow('不完整')
   })
   it('preserves the page limit when a zero total never reaches an end', async () => {
-    network.fetch.mockImplementation(async () => reply(0, 200, 0))
+    let page = 0
+    network.fetch.mockImplementation(async () => reply(page++ * 200, 200, 0))
     await expect(run()).rejects.toThrow(/上限.*不完整/)
     expect(network.fetch).toHaveBeenCalledTimes(100)
   })

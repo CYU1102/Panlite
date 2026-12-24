@@ -6,7 +6,8 @@ import { getClipboardMonitor } from '../clipboard-monitor'
 import { isGlobalShortcutsActive, setGlobalShortcutsEnabled } from '../global-shortcuts'
 import { encryptCredential, decryptCredential } from '../crypto'
 import { setBaiduCredentials } from '../../adapters/baidu'
-import { configureRequestSettings, DEFAULT_REQUEST_SETTINGS, isRequestSettingKey, normalizeRequestSetting } from '../request-settings'
+import { DEFAULT_REQUEST_SETTINGS, type RequestSettings } from '../../shared/request-settings'
+import { configureRequestSettings, isRequestSettingKey, normalizeRequestSetting } from '../request-settings'
 import log from 'electron-log'
 import { getShareSubscriptionScheduler } from '../share-subscriptions'
 import { importConfigBackup, previewConfigBackupImport, serializeConfigBackup } from '../config-backup'
@@ -16,7 +17,7 @@ import { refreshTaskScheduling } from '../task-runner'
 
 function applyPersistedRequestSettings(): void {
   const settings = { ...DEFAULT_REQUEST_SETTINGS }
-  for (const key of ['quarkPageSize', 'baiduPageSize', 'requestDelayMs'] as const) {
+  for (const key of Object.keys(settings) as (keyof RequestSettings)[]) {
     try {
       const value = getSetting(key)?.value
       if (value !== undefined && value !== '') settings[key] = normalizeRequestSetting(key, value)
@@ -144,10 +145,7 @@ export function registerSettingsIpcHandlers(ipcMain: IpcRegistrar): void {
           } catch { /* ignore */ }
         }
         const redirectUri = redirectUriRow?.value || ''
-        if (clientId && clientSecret) {
-          setBaiduCredentials(clientId, clientSecret, redirectUri || undefined)
-          log.info('Baidu credentials updated from settings')
-        }
+        setBaiduCredentials(clientId, clientSecret, redirectUri || undefined)
       }
 
       // 原生菜单栏/标题栏跟随应用主题

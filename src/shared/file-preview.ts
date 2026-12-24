@@ -8,6 +8,7 @@ export interface FilePreviewType {
   extension: string
   supported: boolean
 }
+
 export interface FilePreviewRequest {
   accountId: string
   fileId: string

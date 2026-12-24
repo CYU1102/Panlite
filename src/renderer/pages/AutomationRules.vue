@@ -1,6 +1,6 @@
 <template>
   <div class="automation-page">
-    <header class="panel page-header"><div class="header-icon"><Workflow :size="24" /></div><div><h1>自动化规则</h1><p>将已保存的迁移或备份计划，按时间或上一条规则的成功结果执行。</p></div><button type="button" class="button refresh-all" :disabled="loading" @click="loadData">刷新列表</button></header>
+    <header class="panel page-header pl-page-heading"><div class="header-icon"><Workflow :size="24" /></div><div><h1>定时自动化</h1><p>按固定时间自动跑迁移或备份计划，或等上一条任务成功后自动接着跑。</p></div><button type="button" class="button refresh-all" :disabled="loading" @click="loadData">刷新列表</button></header>
     <div class="workspace">
       <aside class="panel rule-sidebar">
         <div class="section-heading"><h2>已保存规则</h2><button type="button" class="text-button" @click="selectRule(null)"><Plus :size="15" />新建</button></div>
@@ -17,28 +17,28 @@
           <p v-if="selected?.error" class="notice">最近状态：{{ selected.error }}</p>
           <form class="rule-form" @submit.prevent="saveRule">
             <label class="field">规则名称<input v-model="draft.name" aria-label="规则名称" maxlength="120" placeholder="例如：每天归档项目资料" :disabled="busy" /></label>
-            <label class="field">执行已保存的计划版本<select v-model="draft.actionKey" aria-label="执行计划版本" :disabled="busy || loading"><option value="" disabled>选择迁移或备份计划</option><option v-if="selected && !selectedActionAvailable" :value="actionKey(selected.action)" disabled>{{ actionLabel(selected.action) }}（版本已不可用，请重新选择）</option><option v-for="action in actions" :key="actionKey(action)" :value="actionKey(action)">{{ actionLabel(action) }}</option></select><span class="hint">规则绑定此版本；计划配置更新后，请明确选择新版本并保存规则。</span></label>
+            <label class="field">要执行的计划<select v-model="draft.actionKey" aria-label="执行计划版本" :disabled="busy || loading"><option value="" disabled>选择迁移或备份计划</option><option v-if="selected && !selectedActionAvailable" :value="actionKey(selected.action)" disabled>{{ actionLabel(selected.action) }}（版本已不可用，请重新选择）</option><option v-for="action in actions" :key="actionKey(action)" :value="actionKey(action)">{{ actionLabel(action) }}</option></select><span class="hint">规则绑定当前选中的计划版本；修改计划后，记得回来重新选最新版并保存。</span></label>
             <div class="form-grid">
-              <label class="field">触发方式<select v-model="draft.triggerKind" aria-label="触发方式" :disabled="busy"><option value="manual">仅手动</option><option value="interval">固定间隔</option><option value="daily">每天指定时间</option><option value="task_success">另一条规则执行成功后</option></select></label>
-              <label v-if="draft.triggerKind === 'interval'" class="field">间隔分钟<input v-model.number="draft.everyMinutes" aria-label="间隔分钟" type="number" min="5" max="43200" step="1" :disabled="busy" /><span class="hint">5 至 43200 分钟。</span></label>
-              <label v-if="draft.triggerKind === 'daily'" class="field">本机每天时间<input v-model="draft.time" aria-label="本机每天时间" type="time" :disabled="busy" /><span class="hint">按电脑当前本地时区计算。</span></label>
-              <label v-if="draft.triggerKind === 'task_success'" class="field">来源规则<select v-model="draft.sourceRuleId" aria-label="成功触发来源规则" :disabled="busy"><option value="" disabled>选择另一条规则</option><option v-for="rule in sourceRules" :key="rule.id" :value="rule.id">{{ rule.name }}{{ rule.enabled ? '' : '（已暂停）' }}</option></select><span class="hint">只响应关联后产生的成功结果；失败或待核对结果不会触发。</span></label>
-              <label v-if="draft.triggerKind === 'interval' || draft.triggerKind === 'daily'" class="field">错过执行时间<select v-model="draft.missed" aria-label="错过执行时间" :disabled="busy"><option value="skip">跳过错过的执行</option><option value="run_once">合并补跑一次</option></select><span class="hint">应用关闭或电脑休眠时无法执行；恢复运行后按此方式处理。</span></label>
+              <label class="field">触发方式<select v-model="draft.triggerKind" aria-label="触发方式" :disabled="busy"><option value="manual">仅手动执行</option><option value="interval">每隔一段时间</option><option value="daily">每天定时</option><option value="task_success">上一条规则成功后</option></select></label>
+              <label v-if="draft.triggerKind === 'interval'" class="field">间隔分钟<input v-model.number="draft.everyMinutes" aria-label="间隔分钟" type="number" min="5" max="43200" step="1" :disabled="busy" /><span class="hint">可填 5 ~ 43200 分钟。</span></label>
+              <label v-if="draft.triggerKind === 'daily'" class="field">每天执行时间<input v-model="draft.time" aria-label="本机每天时间" type="time" :disabled="busy" /><span class="hint">按当前电脑本地时间计算。</span></label>
+              <label v-if="draft.triggerKind === 'task_success'" class="field">前一条规则<select v-model="draft.sourceRuleId" aria-label="成功触发来源规则" :disabled="busy"><option value="" disabled>选择另一条规则</option><option v-for="rule in sourceRules" :key="rule.id" :value="rule.id">{{ rule.name }}{{ rule.enabled ? '' : '（已暂停）' }}</option></select><span class="hint">只有前一条规则成功跑完才会触发，失败或需要人工确认时不会触发。</span></label>
+              <label v-if="draft.triggerKind === 'interval' || draft.triggerKind === 'daily'" class="field">错过了怎么办<select v-model="draft.missed" aria-label="错过执行时间" :disabled="busy"><option value="skip">跳过这次，等下一次</option><option value="run_once">开机后补跑一次</option></select><span class="hint">应用关闭或电脑休眠时无法执行；重新打开后按这里处理。</span></label>
             </div>
-            <label class="check-label"><input v-model="draft.enabled" aria-label="保存后启用规则" type="checkbox" :disabled="busy" />保存后启用规则</label>
-            <p v-if="selected" class="schedule muted">下一次：{{ selected.enabled ? formatDate(selected.nextRunAt, selected.trigger.kind === 'manual' ? '等待手动执行' : selected.trigger.kind === 'task_success' ? '等待来源规则成功' : '尚未安排') : '已暂停' }} · 最近成功：{{ formatDate(selected.lastSuccessAt, '暂无') }}</p>
+            <label class="check-label"><input v-model="draft.enabled" aria-label="保存后启用规则" type="checkbox" :disabled="busy" />保存后立即启用</label>
+            <p v-if="selected" class="schedule muted">下次执行：{{ selected.enabled ? formatDate(selected.nextRunAt, selected.trigger.kind === 'manual' ? '等待手动执行' : selected.trigger.kind === 'task_success' ? '等待前一条规则成功' : '尚未安排') : '已暂停' }} · 最近成功：{{ formatDate(selected.lastSuccessAt, '暂无') }}</p>
             <div class="actions"><button type="submit" class="button primary" :disabled="busy || !canSave">{{ saving ? '正在保存…' : '保存规则' }}</button><button v-if="selected" type="button" class="button" :disabled="busy || dirty" @click="toggleEnabled">{{ selected.enabled ? '暂停规则' : '启用规则' }}</button><button v-if="selected" type="button" class="text-button danger delete-button" :disabled="busy" @click="deleteConfirmation = true">删除规则</button></div>
           </form>
-          <p v-if="dirty && selected" class="hint">保存修改后，才能试运行、切换启用状态或手动执行。</p>
-          <p class="hint">暂停规则会阻止创建新任务，包括手动执行；已提交的任务请到任务日志暂停或取消。</p>
+          <p v-if="dirty && selected" class="hint">先保存修改，再试跑、切换开关或手动执行。</p>
+          <p class="hint">暂停后不会再自动或手动启动新任务；已在运行的任务请到任务中心暂停或取消。</p>
           <p v-if="configurationError" class="error" role="alert">{{ configurationError }} <button v-if="versionConflict" type="button" class="text-button" :disabled="busy" @click="reloadSelected">放弃草稿并读取最新规则</button></p><p v-if="notice" class="success-text" role="status">{{ notice }}</p>
-          <div v-if="deleteConfirmation && selected" class="confirmation" role="alert"><p>删除“{{ selected.name }}”的规则和本地运行记录。已保存计划和网盘文件将保留。</p><div class="actions"><button type="button" class="button" :disabled="busy" @click="deleteConfirmation = false">保留规则</button><button type="button" class="button danger" :disabled="busy" @click="removeRule">确认删除规则</button></div></div>
+          <div v-if="deleteConfirmation && selected" class="confirmation" role="alert"><p>仅删除“{{ selected.name }}”的规则和本地运行记录，不会影响计划和网盘文件。</p><div class="actions"><button type="button" class="button" :disabled="busy" @click="deleteConfirmation = false">保留规则</button><button type="button" class="button danger" :disabled="busy" @click="removeRule">确认删除规则</button></div></div>
         </section>
         <section v-if="selected" class="panel preview-panel">
-          <div class="section-heading"><div><h2>试运行预演</h2><p class="muted">读取计划范围，显示预计变更；不会上传、复制或删除网盘文件。</p></div><button type="button" class="button" :disabled="busy || dirty || !selectedActionAvailable" @click="dryRun"><FileSearch :size="15" />{{ previewing ? '正在预演…' : '只读试运行' }}</button></div>
-          <p v-if="previewError" class="error" role="alert">{{ previewError }}</p><div v-if="preview" class="preview-result"><div class="metrics"><div><span>清单项目</span><strong>{{ preview.itemCount.toLocaleString() }}</strong></div><div><span>待写入文件</span><strong>{{ preview.writeCount.toLocaleString() }}</strong></div><div><span>{{ selected.action.kind === 'migration' ? '迁移流量' : '新增上传量' }}</span><strong>{{ formatSize(preview.transferBytes) }}</strong></div></div><p v-if="selected.action.kind === 'backup'" class="hint">新增上传量不包含完成备份前回读校验产生的下载流量。</p><p :class="preview.executable ? 'success-text' : 'notice'">{{ preview.summary }}</p><p v-if="!preview.executable" class="hint">请先在对应计划中处理需要核对的项目，再重新试运行。</p></div><p v-else class="empty">先试运行，核对当前计划版本的范围和预计变更。</p>
-          <div class="actions"><button type="button" class="button primary" :disabled="!canRun" @click="runConfirmation = true"><Play :size="14" />手动执行</button><button type="button" class="text-button" @click="openPlan">查看关联计划</button><span v-if="!selected.enabled" class="hint">规则已暂停；可只读试运行，执行前请先启用规则。</span><span v-else-if="preview && dirty" class="hint">草稿已修改，请保存后重新预演。</span></div>
-          <div v-if="runConfirmation && selected && preview" class="confirmation run-confirmation" role="alert"><strong>确认执行“{{ selected.name }}”规则 v{{ selected.version }}</strong><p>{{ actionLabel(selected.action) }} · 待写入文件 {{ preview.writeCount }} 个 · {{ selected.action.kind === 'migration' ? '迁移流量' : '新增上传量' }} {{ formatSize(preview.transferBytes) }}{{ selected.action.kind === 'backup' ? '（不含回读校验下载）' : '' }}。提交时会重新检查目录；需要人工核对时将停止并保留记录。</p><div class="actions"><button type="button" class="button" :disabled="busy" @click="runConfirmation = false">暂不执行</button><button type="button" class="button primary" :disabled="!canRun" @click="runNow">{{ executing ? '正在提交…' : '确认手动执行' }}</button></div></div>
+          <div class="section-heading"><div><h2>先试跑检查</h2><p class="muted">只检查会有哪些文件变动，不会上传、复制或删除网盘里的任何文件。</p></div><button type="button" class="button" :disabled="busy || dirty || !selectedActionAvailable" @click="dryRun"><FileSearch :size="15" />{{ previewing ? '正在检查…' : '先试跑看看' }}</button></div>
+          <p v-if="previewError" class="error" role="alert">{{ previewError }}</p><div v-if="preview" class="preview-result"><div class="metrics"><div><span>涉及文件</span><strong>{{ preview.itemCount.toLocaleString() }}</strong></div><div><span>预计写入</span><strong>{{ preview.writeCount.toLocaleString() }}</strong></div><div><span>{{ selected.action.kind === 'migration' ? '预计流量' : '新增上传量' }}</span><strong>{{ formatSize(preview.transferBytes) }}</strong></div></div><p v-if="selected.action.kind === 'backup'" class="hint">新增上传量不含备份完成前校验产生的下载流量。</p><p :class="preview.executable ? 'success-text' : 'notice'">{{ preview.summary }}</p><p v-if="!preview.executable" class="hint">请先去对应的计划里处理待确认文件，再重新试跑。</p></div><p v-else class="empty">先点右上角试跑一次，核对变动后再手动执行。</p>
+          <div class="actions"><button type="button" class="button primary" :disabled="!canRun" @click="runConfirmation = true"><Play :size="14" />手动执行</button><button type="button" class="text-button" @click="openPlan">查看关联计划</button><span v-if="!selected.enabled" class="hint">规则已暂停，可先试跑检查；执行前请先启用规则。</span><span v-else-if="preview && dirty" class="hint">修改未保存，请保存后重新试跑。</span></div>
+          <div v-if="runConfirmation && selected && preview" class="confirmation run-confirmation" role="alert"><strong>确认执行“{{ selected.name }}”规则 v{{ selected.version }}</strong><p>{{ actionLabel(selected.action) }} · 预计写入 {{ preview.writeCount }} 个文件 · {{ selected.action.kind === 'migration' ? '预计流量' : '新增上传量' }} {{ formatSize(preview.transferBytes) }}{{ selected.action.kind === 'backup' ? '（不含校验下载）' : '' }}。开始前会自动再核对一次目录，遇到冲突会停下并留记录。</p><div class="actions"><button type="button" class="button" :disabled="busy" @click="runConfirmation = false">暂不执行</button><button type="button" class="button primary" :disabled="!canRun" @click="runNow">{{ executing ? '正在提交…' : '确认手动执行' }}</button></div></div>
           <p v-if="executionError" class="error" role="alert">{{ executionError }}</p>
         </section>
         <section v-if="selected" class="panel history-panel">
@@ -57,6 +57,8 @@ import { useRouter } from 'vue-router'
 import { ExternalLink, FileSearch, Play, Plus, Workflow } from 'lucide-vue-next'
 import type { AutomationAction, AutomationActionOption, AutomationPreview, AutomationResult, AutomationRule, AutomationRuleInput, AutomationRun, AutomationTrigger } from '@shared/automation-rules'
 import { automationRulesApi } from '../api/automation-rules'
+import { useCatalogPage } from '../composables/useCatalogPage'
+import { useLatestRequest } from '../composables/useLatestRequest'
 
 const router = useRouter()
 const RUN_STATUS: Record<AutomationRun['status'], string> = { preparing: '准备中', dispatching: '提交中', running: '执行中', success: '成功', failed: '失败', attention: '需要核对' }
@@ -67,9 +69,11 @@ const draft = reactive<Draft>(emptyDraft()), savedDraft = ref(JSON.stringify(dra
 const loading = ref(false), listError = ref(''), actionsError = ref(''), configurationError = ref(''), notice = ref(''), versionConflict = ref(false)
 const saving = ref(false), executing = ref(false), previewing = ref(false), activeRequests = reactive(new Set<string>())
 const preview = ref<AutomationPreview | null>(null), previewRuleVersion = ref(0), previewError = ref(''), executionError = ref(''), runConfirmation = ref(false), deleteConfirmation = ref(false)
-const runs = ref<AutomationRun[]>([]), runTotal = ref(0), runPage = ref(1), runsLoading = ref(false), runsError = ref('')
-const PAGE_SIZE = 25
-let alive = true, selectionEpoch = 0, listEpoch = 0, runsEpoch = 0, firstLoad = true
+const history = useCatalogPage<{ runs: AutomationRun[]; rule?: AutomationRule }>(25)
+const { total: runTotal, page: runPage, pages: runPages, loading: runsLoading, error: runsError } = history
+const runs = computed(() => history.data.value?.runs ?? [])
+const listRequest = useLatestRequest()
+let alive = true, selectionEpoch = 0, firstLoad = true
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 const busy = computed(() => activeRequests.has(selected.value?.id || 'new'))
 const dirty = computed(() => JSON.stringify(draft) !== savedDraft.value)
@@ -80,7 +84,6 @@ const selectedActionAvailable = computed(() => !!selected.value && actions.value
 const validTrigger = computed(() => draft.triggerKind === 'interval' ? Number.isInteger(draft.everyMinutes) && draft.everyMinutes >= 5 && draft.everyMinutes <= 43200 : draft.triggerKind === 'daily' ? /^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time) : draft.triggerKind === 'task_success' ? sourceRules.value.some(rule => rule.id === draft.sourceRuleId) : true)
 const canSave = computed(() => !!draft.name.trim() && !!chosenAction.value && validTrigger.value && (!selected.value || dirty.value) && !loading.value)
 const canRun = computed(() => !!selected.value?.enabled && !versionConflict.value && !dirty.value && !busy.value && selectedActionAvailable.value && !!preview.value?.executable && previewRuleVersion.value === selected.value.version)
-const runPages = computed(() => Math.max(1, Math.ceil(runTotal.value / PAGE_SIZE)))
 class RequestError extends Error { constructor(message: string, readonly code?: string) { super(message) } }
 function requireSuccess<T extends object>(result: AutomationResult<T>): asserts result is { success: true } & T { if (!result.success) throw new RequestError(result.error, result.code) }
 function errorText(cause: unknown) { return cause instanceof Error ? cause.message : String(cause) }
@@ -113,23 +116,28 @@ function syncSelectedStatus(latest?: AutomationRule) {
 }
 function selectRule(rule: AutomationRule | null) {
   firstLoad = false
-  selectionEpoch++; runsEpoch++; clearTimeout(pollTimer)
+  selectionEpoch++; clearTimeout(pollTimer)
   selected.value = rule; Object.assign(draft, rule ? draftOf(rule) : emptyDraft()); savedDraft.value = JSON.stringify(draft)
   preview.value = null; previewRuleVersion.value = 0; previewError.value = ''; configurationError.value = ''; executionError.value = ''; notice.value = ''; versionConflict.value = false
   saving.value = false; executing.value = false; previewing.value = false; runConfirmation.value = false; deleteConfirmation.value = false
-  runs.value = []; runTotal.value = 0; runPage.value = 1; runsLoading.value = false; runsError.value = ''
+  history.reset()
   if (rule) void loadRuns(1)
 }
 watch(draft, () => { runConfirmation.value = false; deleteConfirmation.value = false }, { deep: true })
 async function loadData() {
-  const epoch = ++listEpoch; loading.value = true
+  const request = listRequest.start(); loading.value = true
   const results = await Promise.allSettled([automationRulesApi.listRules(), automationRulesApi.listActions()])
-  if (!alive || epoch !== listEpoch) return
+  if (!listRequest.isCurrent(request)) return false
   const ruleResult = results[0], actionResult = results[1]
   try { if (ruleResult.status === 'rejected') throw ruleResult.reason; requireSuccess(ruleResult.value); rules.value = ruleResult.value.rules.map(newestKnownRule); listError.value = ''; if (firstLoad) { firstLoad = false; if (!dirty.value) selectRule(rules.value[0] || null) } else syncSelectedStatus(rules.value.find(rule => rule.id === selected.value?.id)) }
   catch (cause) { listError.value = errorText(cause) }
   try { if (actionResult.status === 'rejected') throw actionResult.reason; requireSuccess(actionResult.value); actions.value = actionResult.value.actions; actionsError.value = '' }
   catch (cause) { actionsError.value = errorText(cause); actions.value = [] }
+  loading.value = false
+  return !listError.value
+}
+function invalidateListRead() {
+  listRequest.invalidate()
   loading.value = false
 }
 function buildInput(): AutomationRuleInput {
@@ -140,11 +148,21 @@ function buildInput(): AutomationRuleInput {
 async function saveRule() {
   if (!canSave.value || busy.value) return
   const epoch = selectionEpoch, key = selected.value?.id || 'new', input = buildInput(); activeRequests.add(key); saving.value = true; configurationError.value = ''; notice.value = ''
-  try { const result = await automationRulesApi.saveRule(input); requireSuccess(result); const latest = syncRule(result.rule); if (current(epoch)) { selectRule(latest); notice.value = '规则已保存，后续执行使用此配置版本。' } }
+  try {
+    const result = await automationRulesApi.saveRule(input); requireSuccess(result)
+    if (!alive) return
+    invalidateListRead()
+    const latest = syncRule(result.rule)
+    if (current(epoch)) { selectRule(latest); notice.value = '规则已保存，后续执行使用此配置版本。' }
+  }
   catch (cause) { if (current(epoch)) { configurationError.value = errorText(cause); versionConflict.value = cause instanceof RequestError && cause.code === 'RULE_VERSION' } }
   finally { activeRequests.delete(key); if (current(epoch)) saving.value = false }
 }
-async function reloadSelected() { const id = selected.value?.id; if (!id || busy.value) return; await loadData(); if (alive && selected.value?.id === id && !listError.value) selectRule(rules.value.find(rule => rule.id === id) || null) }
+async function reloadSelected() {
+  const id = selected.value?.id, epoch = selectionEpoch
+  if (!id || busy.value) return
+  if (await loadData() && current(epoch)) selectRule(rules.value.find(rule => rule.id === id) || null)
+}
 async function toggleEnabled() {
   const rule = selected.value; if (!rule || dirty.value || busy.value) return
   const epoch = selectionEpoch; activeRequests.add(rule.id); configurationError.value = ''; notice.value = ''
@@ -155,7 +173,13 @@ async function toggleEnabled() {
 async function removeRule() {
   const rule = selected.value; if (!rule || busy.value || !deleteConfirmation.value) return
   const epoch = selectionEpoch; activeRequests.add(rule.id); configurationError.value = ''
-  try { const result = await automationRulesApi.removeRule(rule.id); requireSuccess(result); rules.value = rules.value.filter(item => item.id !== rule.id); if (current(epoch)) { selectRule(null); notice.value = '规则已删除。' } }
+  try {
+    const result = await automationRulesApi.removeRule(rule.id); requireSuccess(result)
+    if (!alive) return
+    invalidateListRead()
+    rules.value = rules.value.filter(item => item.id !== rule.id)
+    if (current(epoch)) { selectRule(null); notice.value = '规则已删除。' }
+  }
   catch (cause) { if (current(epoch)) configurationError.value = errorText(cause) }
   finally { activeRequests.delete(rule.id) }
 }
@@ -181,22 +205,24 @@ async function runNow() {
   } catch (cause) { if (current(epoch)) { executionError.value = errorText(cause); runConfirmation.value = false; preview.value = null; if (cause instanceof RequestError && cause.code === 'RULE_VERSION') { versionConflict.value = true; configurationError.value = '规则配置已更新，请读取最新规则并重新试运行。' } await loadRuns(1) } }
   finally { activeRequests.delete(rule.id); if (current(epoch)) executing.value = false }
 }
-async function loadRuns(page: number) {
-  const rule = selected.value; if (!rule) return
-  const epoch = selectionEpoch, request = ++runsEpoch; clearTimeout(pollTimer); runsLoading.value = true; runsError.value = ''
-  try {
-    const result = await automationRulesApi.listRuns({ ruleId: rule.id, page, pageSize: PAGE_SIZE }); if (!current(epoch) || request !== runsEpoch) return; requireSuccess(result)
-    const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE)); if (page > lastPage) { await loadRuns(lastPage); return }
-    runs.value = result.runs; runTotal.value = result.total; runPage.value = result.page
-    const latest = await automationRulesApi.listRules(); if (!current(epoch) || request !== runsEpoch) return; requireSuccess(latest)
-    syncSelectedStatus(latest.rules.find(item => item.id === rule.id))
-  } catch (cause) { if (current(epoch) && request === runsEpoch) runsError.value = errorText(cause) }
-  finally { if (current(epoch) && request === runsEpoch) { runsLoading.value = false; pollTimer = setTimeout(() => { void loadRuns(runPage.value) }, 5000) } }
+function loadRuns(targetPage: number) {
+  const ruleId = selected.value?.id
+  if (!ruleId) return
+  return history.load(targetPage, async (page, pageSize) => {
+    const result = await automationRulesApi.listRuns({ ruleId, page, pageSize })
+    requireSuccess(result)
+    return { data: { runs: result.runs, rule: result.rule }, total: result.total, page: result.page }
+  })
 }
+watch(history.data, result => syncSelectedStatus(result?.rule), { flush: 'sync' })
+watch(runsLoading, loading => {
+  clearTimeout(pollTimer)
+  if (!loading && selected.value) pollTimer = setTimeout(() => { void loadRuns(runPage.value) }, 5000)
+}, { flush: 'sync' })
 function openTask(id: string) { void router.push({ path: '/tasks', query: { taskId: id, from: 'automation-rules' } }) }
 function openPlan() { if (selected.value) void router.push(selected.value.action.kind === 'migration' ? '/transfer-plans' : '/file-backups') }
 onMounted(loadData)
-onBeforeUnmount(() => { alive = false; selectionEpoch++; listEpoch++; runsEpoch++; clearTimeout(pollTimer) })
+onBeforeUnmount(() => { alive = false; clearTimeout(pollTimer) })
 </script>
 
 <style scoped>

@@ -36,6 +36,11 @@ interface UcUserInfo {
   member_type: number
 }
 
+type UcCapacity = Partial<Record<
+  'use_capacity' | 'secret_use_capacity' | 'used_capacity' | 'used'
+  | 'total_capacity' | 'secret_total_capacity' | 'capacity' | 'total', number | string
+>>
+
 interface UcFileListData {
   list: UcFileItem[]
   metadata: { _total: number; _count: number; _page: number; _size: number }
@@ -176,6 +181,8 @@ function getUcErrorMessage(code: number, action: string): string {
 // ── Adapter ──
 
 export class UcAdapter implements DriveAdapter {
+  private readonly memberRequests = new WeakMap<DriveAccount, Promise<UcApiResponse<UcCapacity>>>()
+
   async checkLogin(account: DriveAccount): Promise<boolean> {
     try {
       const cookies = account.credential.cookies
@@ -232,6 +239,7 @@ export class UcAdapter implements DriveAdapter {
     const maxPages = 100
     const allFiles: FileItem[] = []
     let complete = false
+    const pages = new SharedDirectoryPages('UC 文件列表', true)
 
     for (let page = 1; page <= maxPages; page++) {
       const url = `${UC_API}/file/sort?pdir_fid=${parentId}&_page=${page}&_size=${pageSize}&_sort=file_type:asc,updated_at:desc&_fetch_total=1&_fetch_sub_dirs=1`
@@ -239,8 +247,10 @@ export class UcAdapter implements DriveAdapter {
       if (res.code !== 0) throw new Error(`UC listFiles failed: ${res.message}`)
       const items = res.data?.list
       if (!Array.isArray(items)) throw new Error('UC 文件列表响应无效')
+      const total = res.metadata?._total ?? res.data?.metadata?._total
+      const hasMore = pages.accept(items.map(file => String(file?.fid || '')), pageSize, { _total: total as number | undefined })
       allFiles.push(...items.map((f) => mapUcFile(f, account.id)))
-      if (items.length < pageSize) { complete = true; break }
+      if (!hasMore) { complete = true; break }
       if (requestDelayMs > 0) await sleep(requestDelayMs)
     }
     if (!complete) throw new Error('UC 文件列表达到分页上限，结果不完整')
@@ -254,6 +264,7 @@ export class UcAdapter implements DriveAdapter {
     const maxPages = 100
     const allFiles: FileItem[] = []
     let complete = false
+    const pages = new SharedDirectoryPages('UC 搜索结果', true)
 
     for (let page = 1; page <= maxPages; page++) {
       const res = await ucRequest<UcSearchData>(`${UC_API}/file/search`, cookies, {
@@ -263,8 +274,10 @@ export class UcAdapter implements DriveAdapter {
       if (res.code !== 0) throw new Error(`UC searchFiles failed: ${res.message}`)
       const items = res.data?.list
       if (!Array.isArray(items)) throw new Error('UC 搜索列表响应无效')
+      const total = res.metadata?._total ?? res.data?.metadata?._total
+      const hasMore = pages.accept(items.map(file => String(file?.fid || '')), pageSize, { _total: total as number | undefined })
       allFiles.push(...items.map((f) => mapUcFile(f, account.id)))
-      if (items.length < pageSize) { complete = true; break }
+      if (!hasMore) { complete = true; break }
       if (requestDelayMs > 0) await sleep(requestDelayMs)
     }
     if (!complete) throw new Error('UC 搜索达到分页上限，结果不完整')
@@ -739,21 +752,21 @@ export class UcAdapter implements DriveAdapter {
     const uploadHost = uploadUrl.replace(/^https?:\/\//, '')
     const ossBaseUrl = `https://${bucket}.${uploadHost}/${objKey}`
 
-    // 打开文件描述符，按分片读取（避免将整个文件读入内存）
+    // 打开文件描述符，顺序 PUT 分片（UC PDS 强制要求 Sequential Part），同时流水线预取下一片读盘与签名授权提速
     const fd = fs.openSync(localFilePath, 'r')
-    const chunkBuf = Buffer.alloc(partSize)
+    const uploadStartedAt = Date.now()
+    etags.length = totalParts
+    const ses = session.fromPartition(UC_SESSION)
 
-    try {
-    for (let i = 0; i < totalParts; i++) {
+    const preparePart = async (i: number) => {
       options?.signal?.throwIfAborted()
       const start = i * partSize
       const end = Math.min(start + partSize, fileSize)
       const chunkSize = end - start
-      const bytesRead = fs.readSync(fd, chunkBuf, 0, chunkSize, start)
+      const chunk = Buffer.allocUnsafe(chunkSize)
+      const bytesRead = fs.readSync(fd, chunk, 0, chunkSize, start)
       if (bytesRead !== chunkSize) throw new Error('上传文件在读取过程中发生变化')
-      const chunk = chunkBuf.subarray(0, bytesRead)
       const partNumber = i + 1
-
       const timeStr = new Date().toUTCString()
       const mimeType = 'application/octet-stream'
       const authMeta = [
@@ -762,47 +775,51 @@ export class UcAdapter implements DriveAdapter {
         'x-oss-user-agent:aliyun-sdk-js/6.6.1 Chrome 98.0.4758.80 on Windows 10 64-bit',
         `/${bucket}/${objKey}?partNumber=${partNumber}&uploadId=${uploadId}`,
       ].join('\n')
-
       const partAuthRes = await ucRequest<any>(`${UC_API}/file/upload/auth`, cookies, {
         method: 'POST',
         body: { auth_info: authInfo, auth_meta: authMeta, task_id: taskId },
       })
       if (partAuthRes.code !== 0) throw new Error(`获取分片授权失败: ${partAuthRes.message}`)
-
       const authKey = partAuthRes.data?.auth_key
       options?.signal?.throwIfAborted()
       if (typeof authKey !== 'string' || !authKey) throw new Error('分片授权响应缺少有效 auth_key')
-      const ossUrl = `${ossBaseUrl}?partNumber=${partNumber}&uploadId=${uploadId}`
-
-      const ses = session.fromPartition(UC_SESSION)
-      const ossRes = await ses.fetch(ossUrl, {
-        signal: options?.signal,
-        method: 'PUT',
-        headers: {
-          'Authorization': authKey,
-          'Content-Type': mimeType,
-          'Referer': 'https://drive.uc.cn/',
-          'x-oss-date': timeStr,
-          'x-oss-user-agent': 'aliyun-sdk-js/6.6.1 Chrome 98.0.4758.80 on Windows 10 64-bit',
-        },
-        body: chunk,
-      })
-
-      if (!ossRes.ok) {
-        const errText = await ossRes.text()
-        throw new Error(`上传分片 ${partNumber} 失败: status=${ossRes.status}, ${errText}`)
-      }
-
-      const etag = ossRes.headers.get('etag') || ''
-      if (!etag) throw new Error('上传分片响应缺少 ETag，无法确认分片完成')
-      etags.push(etag)
-      uploadedBytes += chunk.length
-
-      options?.onProgress?.({
-        loaded: uploadedBytes, total: fileSize,
-        percent: fileSize > 0 ? Math.min(99, Math.round((uploadedBytes / fileSize) * 100)) : 0, speed: 0,
-      })
+      return { i, partNumber, chunk, timeStr, mimeType, authKey }
     }
+
+    try {
+      let nextPrepared = totalParts > 0 ? preparePart(0) : null
+      for (let i = 0; i < totalParts; i++) {
+        const current = await nextPrepared!
+        nextPrepared = i + 1 < totalParts ? preparePart(i + 1) : null
+        nextPrepared?.catch(() => undefined)
+        const ossUrl = `${ossBaseUrl}?partNumber=${current.partNumber}&uploadId=${uploadId}`
+        const ossRes = await ses.fetch(ossUrl, {
+          signal: options?.signal,
+          method: 'PUT',
+          headers: {
+            'Authorization': current.authKey,
+            'Content-Type': current.mimeType,
+            'Referer': 'https://drive.uc.cn/',
+            'x-oss-date': current.timeStr,
+            'x-oss-user-agent': 'aliyun-sdk-js/6.6.1 Chrome 98.0.4758.80 on Windows 10 64-bit',
+          },
+          body: current.chunk,
+        })
+        if (!ossRes.ok) {
+          const errText = await ossRes.text()
+          throw new Error(`上传分片 ${current.partNumber} 失败: status=${ossRes.status}, ${errText}`)
+        }
+        const etag = ossRes.headers.get('etag') || ''
+        if (!etag) throw new Error('上传分片响应缺少 ETag，无法确认分片完成')
+        etags[i] = etag
+        uploadedBytes += current.chunk.length
+        const elapsedSec = Math.max(0.1, (Date.now() - uploadStartedAt) / 1000)
+        options?.onProgress?.({
+          loaded: uploadedBytes, total: fileSize,
+          percent: fileSize > 0 ? Math.min(99, Math.round((uploadedBytes / fileSize) * 100)) : 0,
+          speed: Math.round(uploadedBytes / elapsedSec),
+        })
+      }
     } finally {
       fs.closeSync(fd)
     }
@@ -854,25 +871,36 @@ export class UcAdapter implements DriveAdapter {
       throw new Error(`提交分片失败: status=${commitRes.status}, ${errText}`)
     }
 
-    // 5. 完成上传（alist upFinish）
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    options?.signal?.throwIfAborted()
-
-    const finishRes = await ucRequest<any>(`${UC_API}/file/upload/finish`, cookies, {
-      method: 'POST',
-      body: { obj_key: objKey, task_id: taskId },
-    })
+    // 5. 完成上传（alist upFinish）：先短等 150ms，若服务端尚未就绪再按需退避重试，避免每次死等 1 秒
+    let finishRes: any
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 150 : 600))
+      options?.signal?.throwIfAborted()
+      finishRes = await ucRequest<any>(`${UC_API}/file/upload/finish`, cookies, {
+        method: 'POST',
+        body: { obj_key: objKey, task_id: taskId },
+      })
+      if (finishRes.code === 0) break
+    }
     if (finishRes.code !== 0) throw new Error(`完成上传失败: ${finishRes.message}`)
 
     return completedUpload(finishRes.data?.fid || preData.fid)
   }
 
-  async getQuota(account: DriveAccount): Promise<{ used: number; total: number }> {
+  private async requestMember(account: DriveAccount): Promise<UcApiResponse<UcCapacity>> {
+    const pending = this.memberRequests.get(account)
+    if (pending) return pending
     const cookies = account.credential.cookies || ''
     if (!cookies) throw new Error('未登录')
+    const request = ucRequest<UcCapacity>(`${UC_API}/member`, cookies)
+      .finally(() => this.memberRequests.delete(account))
+    this.memberRequests.set(account, request)
+    return request
+  }
 
-    const data = await ucRequest<any>(`${UC_API}/member`, cookies)
-    const quota = data.data || data
+  async getQuota(account: DriveAccount): Promise<{ used: number; total: number }> {
+    const data = await this.requestMember(account)
+    const quota = data.data || data as UcCapacity
     const used = Number(quota.use_capacity ?? quota.secret_use_capacity ?? quota.used_capacity ?? quota.used ?? 0)
     const total = Number(quota.total_capacity ?? quota.secret_total_capacity ?? quota.capacity ?? quota.total ?? 0)
     if (!Number.isFinite(total) || total <= 0) throw new Error('UC网盘容量数据不可用')
@@ -880,10 +908,7 @@ export class UcAdapter implements DriveAdapter {
   }
 
   async getMembership(account: DriveAccount) {
-    const cookies = account.credential.cookies || ''
-    if (!cookies) throw new Error('未登录')
-    const data = await ucRequest<any>(`${UC_API}/member`, cookies)
-    return normalizeMembership(data, 'UC')
+    return normalizeMembership(await this.requestMember(account), 'UC')
   }
 }
 

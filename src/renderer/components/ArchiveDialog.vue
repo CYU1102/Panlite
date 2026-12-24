@@ -216,7 +216,7 @@ function onClose() {
   display: flex;
   gap: 24px;
   padding: 12px 16px;
-  background: #f5f7fa;
+  background: var(--pl-surface-subtle);
   border-radius: 8px;
   margin-bottom: 16px;
 }
@@ -229,12 +229,12 @@ function onClose() {
 
 .info-label {
   font-size: 13px;
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .info-value {
   font-size: 13px;
-  color: #303133;
+  color: var(--pl-text);
   font-weight: 500;
 }
 
@@ -259,7 +259,7 @@ function onClose() {
 }
 
 .cell-muted {
-  color: #909399;
+  color: var(--pl-text-muted);
   font-size: 12px;
 }
 
@@ -269,7 +269,7 @@ function onClose() {
   justify-content: center;
   gap: 8px;
   padding: 40px;
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .dialog-footer {

@@ -1,6 +1,6 @@
 <template>
   <div class="module-page">
-    <header class="page-header">
+    <header class="page-header pl-page-heading">
       <span class="heading-icon"><ArchiveRestore :size="23" /></span>
       <div>
         <h2>配置备份与迁移</h2>
@@ -20,12 +20,12 @@
         <el-upload :auto-upload="false" :show-file-list="false" accept="application/json,.json" :on-change="selectFile">
           <el-button>选择备份文件</el-button>
         </el-upload>
-        <span class="file-name">{{ fileName || '尚未选择文件' }}</span>
-        <el-radio-group v-model="mode" :disabled="!backupText">
+        <span class="file-name">{{ backup?.name || '尚未选择文件' }}</span>
+        <el-radio-group v-model="mode" :disabled="!backup?.text">
           <el-radio-button value="merge">合并</el-radio-button>
           <el-radio-button value="replace">替换配置</el-radio-button>
         </el-radio-group>
-        <el-button :disabled="!backupText" :loading="previewing" @click="loadPreview">校验并预览</el-button>
+        <el-button :disabled="!backup?.text" :loading="previewing" @click="loadPreview">校验并预览</el-button>
       </section>
     </div>
 
@@ -55,13 +55,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import type { UploadFile } from 'element-plus'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { ArchiveRestore, Download, ShieldCheck, Upload } from 'lucide-vue-next'
 import { electronApi } from '../api/ipc'
 import AppSnapshotsPanel from '../components/AppSnapshotsPanel.vue'
+import { useLatestRequest } from '../composables/useLatestRequest'
 
 type ImportMode = 'merge' | 'replace'
 
@@ -80,6 +81,11 @@ interface ImportPreview {
   warnings: string[]
 }
 
+interface BackupFile {
+  name: string
+  text: string
+}
+
 interface IpcResult {
   success: boolean
   error?: string
@@ -90,17 +96,18 @@ interface IpcResult {
 const exporting = ref(false)
 const previewing = ref(false)
 const restoring = ref(false)
-const backupText = ref('')
-const fileName = ref('')
+const backup = shallowRef<BackupFile | null>(null)
 const mode = ref<ImportMode>('merge')
-const preview = ref<ImportPreview | null>(null)
+const validated = shallowRef<{ file: BackupFile; mode: ImportMode; preview: ImportPreview } | null>(null)
+const preview = computed(() => validated.value?.preview)
 const confirmed = ref(false)
-let fileGeneration = 0
-let previewGeneration = 0
+const fileRequest = useLatestRequest()
+const previewRequest = useLatestRequest()
+const restoreRequest = useLatestRequest()
 
-watch([backupText, mode], () => {
-  previewGeneration++
-  preview.value = null
+watch([backup, mode], () => {
+  previewRequest.invalidate()
+  validated.value = null
   confirmed.value = false
   previewing.value = false
 }, { flush: 'sync' })
@@ -136,65 +143,63 @@ async function confirmExport(): Promise<void> {
 
 async function selectFile(uploadFile: UploadFile): Promise<void> {
   if (!uploadFile.raw) return
-  const generation = ++fileGeneration
-  backupText.value = ''
-  fileName.value = ''
-  preview.value = null
-  confirmed.value = false
+  const request = fileRequest.start()
+  backup.value = null
   if (uploadFile.raw.size > 20 * 1024 * 1024) {
     ElMessage.error('备份文件不能超过 20 MB')
     return
   }
   try {
     const text = await uploadFile.raw.text()
-    if (generation !== fileGeneration) return
-    backupText.value = text
-    fileName.value = uploadFile.name
+    if (fileRequest.isCurrent(request)) backup.value = { name: uploadFile.name, text }
   } catch (error) {
-    if (generation === fileGeneration) ElMessage.error('读取备份失败: ' + String(error))
+    if (fileRequest.isCurrent(request)) ElMessage.error('读取备份失败: ' + String(error))
   }
 }
 
 async function loadPreview(): Promise<void> {
-  const generation = ++previewGeneration
+  const file = backup.value
+  if (!file?.text) return
+  const importMode = mode.value
+  const request = previewRequest.start()
+  validated.value = null
+  confirmed.value = false
   previewing.value = true
   try {
-    const result = asResult(await electronApi.previewConfigBackup(backupText.value, { mode: mode.value }))
-    if (generation !== previewGeneration) return
+    const result = asResult(await electronApi.previewConfigBackup(file.text, { mode: importMode }))
+    if (!previewRequest.isCurrent(request)) return
     if (!result.success || !result.preview) throw new Error(result.error || '备份校验失败')
-    preview.value = result.preview
-    confirmed.value = false
+    validated.value = { file, mode: importMode, preview: result.preview }
   } catch (error) {
-    if (generation !== previewGeneration) return
-    preview.value = null
-    ElMessage.error(String(error))
+    if (previewRequest.isCurrent(request)) ElMessage.error(String(error))
   } finally {
-    if (generation === previewGeneration) previewing.value = false
+    if (previewRequest.isCurrent(request)) previewing.value = false
   }
 }
 
 async function confirmRestore(): Promise<void> {
-  if (!preview.value || !confirmed.value) return
-  const generation = previewGeneration
+  const review = validated.value
+  if (!review || !confirmed.value || restoring.value) return
+  const request = restoreRequest.start()
+  const { inserts, updates, deletes } = review.preview.totals
+  restoring.value = true
   try {
     await ElMessageBox.confirm(
-      `将新增 ${preview.value.totals.inserts} 条、更新 ${preview.value.totals.updates} 条、删除 ${preview.value.totals.deletes} 条配置。是否继续？`,
+      `将新增 ${inserts} 条、更新 ${updates} 条、删除 ${deletes} 条配置。是否继续？`,
       '最终恢复确认',
       { type: 'error', confirmButtonText: '执行恢复' },
     )
-    if (generation !== previewGeneration || !preview.value || !confirmed.value) throw new Error('预览已过期，请重新校验并确认')
-    restoring.value = true
-    const result = asResult(await electronApi.importConfigBackup(backupText.value, { mode: mode.value }))
+    if (!restoreRequest.isCurrent(request)) return
+    if (review !== validated.value || !confirmed.value) throw new Error('预览已过期，请重新校验并确认')
+    const result = await electronApi.importConfigBackup(review.file.text, { mode: review.mode })
+    if (!restoreRequest.isCurrent(request)) return
     if (!result.success) throw new Error(result.error || '恢复失败')
     ElMessage.success('配置恢复完成')
-    preview.value = null
-    backupText.value = ''
-    fileName.value = ''
-    confirmed.value = false
+    if (review === validated.value) backup.value = null
   } catch (error) {
-    if (error !== 'cancel' && error !== 'close') ElMessage.error(String(error))
+    if (restoreRequest.isCurrent(request) && error !== 'cancel' && error !== 'close') ElMessage.error(String(error))
   } finally {
-    restoring.value = false
+    if (restoreRequest.isCurrent(request)) restoring.value = false
   }
 }
 </script>

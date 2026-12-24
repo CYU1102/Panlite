@@ -1,7 +1,11 @@
+import { startBaiduQrLogin } from '../baidu-qr-login'
+import { createQrManager } from '../qr-login'
+import { startCloudQrLogin } from '../cloud-qr-login'
+import { startXunleiQrLogin } from '../xunlei-qr-login'
 import { BrowserWindow, shell } from 'electron'
 import { IPC_CHANNELS } from '../../shared/constants'
 import { generateId, now } from '../../shared/utils'
-import type { AddAccountParams, DriveAccount } from '../../shared/types'
+import type { AccountCheckResult, AccountQuotaItem, AccountStatus, AddAccountParams, DriveAccount } from '../../shared/types'
 import { insertAccount, getAllAccounts, getAccountById, deleteAccountCascade, updateAccountStatus, updateAccountCredential, getTasksByAccount, getSetting } from '../db'
 import { encryptCredential, decryptCredential } from '../crypto'
 import { openQuarkLoginWindow, openBaiduLoginWindow, clearQuarkLoginSession } from '../login-window'
@@ -14,9 +18,33 @@ import { exchangeAliyunCode, setAliyunCredentialRefreshHandler } from '../../ada
 import { setAliyunWebCredentialRefreshHandler } from '../../adapters/aliyun-web'
 import { fetchPan123AccessToken, setPan123CredentialRefreshHandler } from '../../adapters/pan123'
 import type { IpcRegistrar } from './types'
-import { dbAccountToDriveAccount, sanitizeAccount } from './account-mapping'
+import { dbAccountToDriveAccount, dbAccountToPublicAccount } from './account-mapping'
+
+function saveAccountRecord(params: AddAccountParams) {
+  const id = generateId()
+  const ts = now()
+  insertAccount({
+    id, platform: params.platform, nickname: params.nickname, login_type: params.loginType,
+    encrypted_credential: encryptCredential(JSON.stringify(params.credential)),
+    user_agent: params.userAgent || null, status: 'active', bind_machine: 1,
+    created_at: ts, updated_at: ts, last_check_at: null,
+  })
+  if (params.platform === 'baidu' && params.loginType === 'cookie') {
+    baiduAdapter.startKeepalive({ ...params, id, status: 'active', createdAt: ts, updatedAt: ts })
+  }
+  return id
+}
 
 export function registerAccountsIpcHandlers(ipcMain: IpcRegistrar): void {
+  const qr = createQrManager((platform, signal) => {
+    if (platform === 'baidu') return startBaiduQrLogin(signal)
+    if (platform === 'xunlei') return startXunleiQrLogin(signal)
+    return startCloudQrLogin(platform, signal)
+  }, saveAccountRecord)
+  ipcMain.handle(IPC_CHANNELS.LOGIN_QR_START, (event, platform) => qr.start(event.sender, platform))
+  ipcMain.handle(IPC_CHANNELS.LOGIN_QR_POLL, (event, id) => qr.poll(event.sender, id))
+  ipcMain.handle(IPC_CHANNELS.LOGIN_QR_CANCEL, (event, id) => qr.cancel(event.sender, id))
+
   // Load Baidu credentials from settings (if configured)
   try {
     const clientIdRow = getSetting('baiduClientId')
@@ -179,53 +207,7 @@ export function registerAccountsIpcHandlers(ipcMain: IpcRegistrar): void {
       return { success: false, error: '无法获取主窗口' }
     }
 
-    log.info('Opening Baidu cookie login window...')
-    const result = await openBaiduLoginWindow(parentWindow)
-
-    if (!result.success) {
-      log.info('Baidu cookie login window result: failed -', result.error)
-      return { success: false, error: result.error }
-    }
-
-    log.info('Baidu cookie login: got cookies, length=', result.cookies?.length, 'verifying...')
-    try {
-      const tempAccount: DriveAccount = {
-        id: 'temp',
-        platform: 'baidu',
-        nickname: '',
-        loginType: 'cookie',
-        credential: { cookies: result.cookies },
-        userAgent: result.userAgent,
-        status: 'active',
-        createdAt: 0,
-        updatedAt: 0,
-      }
-
-      const loginOk = await baiduAdapter.checkLogin(tempAccount)
-      if (!loginOk) {
-        return { success: false, error: '登录验证失败，请重试' }
-      }
-
-      let nickname = result.nickname || ''
-      if (!nickname || nickname === '百度用户') {
-        // 尝试通过 API 获取真实昵称
-        try {
-          const userInfo = await baiduAdapter.getUserInfo(tempAccount)
-          if (userInfo.nickname && userInfo.nickname !== '百度用户') {
-            nickname = userInfo.nickname
-            log.info('Baidu login: got nickname from API:', nickname)
-          }
-        } catch (err) {
-          log.warn('Baidu login: getUserInfo failed:', String(err))
-        }
-      }
-      if (!nickname) nickname = '百度用户'
-
-      return { success: true, cookies: result.cookies, userAgent: result.userAgent, nickname }
-    } catch (err) {
-      log.error('Baidu cookie login verification failed:', String(err))
-      return { success: false, error: '登录验证失败: ' + String(err) }
-    }
+    return openBaiduLoginWindow(parentWindow)
   })
 
   // ---- UC Login (cookie-based, similar to Quark) ----
@@ -333,31 +315,8 @@ export function registerAccountsIpcHandlers(ipcMain: IpcRegistrar): void {
 
   ipcMain.handle(IPC_CHANNELS.ACCOUNT_ADD, async (_event, params: AddAccountParams) => {
     try {
-      const id = generateId()
-      const ts = now()
-      const encrypted = encryptCredential(JSON.stringify(params.credential))
-
-      insertAccount({
-        id,
-        platform: params.platform,
-        nickname: params.nickname,
-        login_type: params.loginType,
-        encrypted_credential: encrypted,
-        user_agent: params.userAgent || null,
-        status: 'active',
-        bind_machine: 1,
-        created_at: ts,
-        updated_at: ts,
-        last_check_at: null,
-      })
-
+      const id = saveAccountRecord(params)
       log.info(`Account added: ${params.platform} / ${params.nickname} (${id})`)
-
-      // 百度 Cookie 登录：启动保活定时器
-      if (params.platform === 'baidu' && params.loginType === 'cookie') {
-        const { baiduAdapter } = await import('../../adapters/baidu')
-        baiduAdapter.startKeepalive({ id, platform: 'baidu', nickname: params.nickname, loginType: 'cookie', credential: params.credential, status: 'active', createdAt: ts, updatedAt: ts } as any)
-      }
 
       // 迅雷浏览器登录：将临时缓存的 token 复制到新账号
       if (params.platform === 'xunlei' && (params.loginType === 'token' || params.loginType === 'oauth')) {
@@ -373,9 +332,7 @@ export function registerAccountsIpcHandlers(ipcMain: IpcRegistrar): void {
 
   ipcMain.handle(IPC_CHANNELS.ACCOUNT_LIST, async () => {
     try {
-      const rows = getAllAccounts()
-      const accounts = rows.map((row) => sanitizeAccount(dbAccountToDriveAccount(row)))
-      return { success: true, accounts }
+      return { success: true, accounts: getAllAccounts().map(dbAccountToPublicAccount) }
     } catch (err) {
       return { success: false, error: String(err) }
     }
@@ -411,19 +368,24 @@ export function registerAccountsIpcHandlers(ipcMain: IpcRegistrar): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.ACCOUNT_CHECK, async (_event, id: string) => {
+  ipcMain.handle(IPC_CHANNELS.ACCOUNT_CHECK, async (_event, id: string): Promise<AccountCheckResult> => {
     try {
       const row = getAccountById(id)
       if (!row) return { success: false, error: '账号不存在' }
 
-      const account = dbAccountToDriveAccount(row)
-      const adapter = getAdapter(account.platform)
-      const ok = await adapter.checkLogin(account)
-      const status = ok ? 'active' : 'expired'
-      updateAccountStatus(id, status, now())
-      return { success: true, status }
+      let status: AccountStatus
+      let error: string | undefined
+      try {
+        const account = dbAccountToDriveAccount(row)
+        status = await getAdapter(account.platform).checkLogin(account) ? 'active' : 'expired'
+      } catch (err) {
+        status = 'error'
+        error = String(err)
+      }
+      const lastCheckAt = now()
+      updateAccountStatus(id, status, lastCheckAt)
+      return { success: status !== 'error', status, lastCheckAt, error }
     } catch (err) {
-      updateAccountStatus(id, 'error', now())
       return { success: false, error: String(err) }
     }
   })
@@ -432,7 +394,7 @@ export function registerAccountsIpcHandlers(ipcMain: IpcRegistrar): void {
     try {
       const rows = getAllAccounts()
       const quotas = await Promise.all(
-        rows.map(async (row: any) => {
+        rows.map(async (row): Promise<AccountQuotaItem> => {
           const account = dbAccountToDriveAccount(row)
           if (account.status !== 'active') {
             return { accountId: account.id, platform: account.platform, nickname: account.nickname, quota: null, membership: null, error: '账号未登录' }

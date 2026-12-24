@@ -1,4 +1,5 @@
-import { cp, copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { prepareSmokeSqlite } from './prepare-smoke-sqlite.mjs'
+import { cp, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -10,8 +11,6 @@ const output = path.join(root, 'output', 'file-backups-smoke')
 const isolated = await mkdtemp(path.join(tmpdir(), 'panlite-file-backups-smoke-'))
 const main = path.join(isolated, 'dist', 'main', 'main')
 const profile = path.join(isolated, 'profile')
-const binding = process.env.PANLITE_ELECTRON_SQLITE_BINDING
-  || path.join(root, 'release/win-unpacked/resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node')
 const checked = path.resolve(isolated)
 if (path.dirname(checked) !== path.resolve(tmpdir()) || !path.basename(checked).startsWith('panlite-file-backups-smoke-')) throw new Error('Unsafe smoke cleanup path')
 let succeeded = false
@@ -19,10 +18,7 @@ try {
   await mkdir(output, { recursive: true })
   await mkdir(main, { recursive: true })
   await mkdir(profile, { recursive: true })
-  // Resolve Electron SQLite from this private copy, leaving the shared Node ABI intact.
-  await cp(path.join(root, 'node_modules/better-sqlite3'), path.join(isolated, 'node_modules/better-sqlite3'), { recursive: true })
-  for (const name of ['bindings', 'file-uri-to-path']) await cp(path.join(root, 'node_modules', name), path.join(isolated, 'node_modules', name), { recursive: true })
-  await copyFile(binding, path.join(isolated, 'node_modules/better-sqlite3/build/Release/better_sqlite3.node'))
+  await prepareSmokeSqlite(isolated)
   await cp(path.join(root, 'dist/renderer'), path.join(isolated, 'dist/renderer'), { recursive: true })
   await build({ entryPoints: [path.join(root, 'src/main/preload.ts')], outfile: path.join(main, 'preload.js'), bundle: true, platform: 'node', format: 'cjs', packages: 'external', logLevel: 'silent' })
   const entry = path.join(main, 'file-backups-smoke.cjs')

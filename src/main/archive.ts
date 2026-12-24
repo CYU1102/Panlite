@@ -524,7 +524,7 @@ export async function compressToZip(
   let temporaryDirectory: string | undefined
   try {
     throwIfAborted(runtime.signal)
-    const archiver = require('archiver')
+    const { ZipArchive } = require('archiver')
     temporaryDirectory = mkdtempSync(join(dirname(outputPath), '.panlite-archive-'))
     const temporaryPath = join(temporaryDirectory, 'complete.zip')
     const inputs: Array<{ relativePath: string; fullPath: string }> = []
@@ -544,7 +544,7 @@ export async function compressToZip(
       collect(sourceDir)
     }
     const output = createWriteStream(temporaryPath)
-    const archive = archiver('zip', {
+    const archive = new ZipArchive({
       zlib: { level: 6 }, // 压缩级别
     })
 

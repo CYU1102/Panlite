@@ -419,21 +419,21 @@ async function onConfirm() {
   display: flex;
   align-items: center;
   gap: 4px;
-  color: #22c55e;
+  color: var(--pl-success);
 }
 
 .stat-dup {
   display: flex;
   align-items: center;
   gap: 4px;
-  color: #f59e0b;
+  color: var(--pl-warning);
 }
 
 .stat-invalid {
   display: flex;
   align-items: center;
   gap: 4px;
-  color: #ef4444;
+  color: var(--pl-danger);
 }
 
 .hint {
@@ -483,13 +483,13 @@ async function onConfirm() {
 }
 
 .preview-item.invalid {
-  background: #fef2f2;
-  color: #ef4444;
+  background: var(--pl-danger-soft);
+  color: var(--pl-danger);
 }
 
 .preview-item.dup {
   background: var(--pl-surface);
-  color: #92400e;
+  color: var(--pl-warning);
 }
 
 .preview-platform {
@@ -498,8 +498,8 @@ async function onConfirm() {
   border-radius: 3px;
   font-size: var(--pl-font-xs);
   font-weight: 600;
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--pl-primary-soft);
+  color: var(--pl-primary);
   flex-shrink: 0;
 }
 
@@ -526,13 +526,13 @@ async function onConfirm() {
 }
 
 .preview-tag.dup {
-  background: #fef3c7;
-  color: #92400e;
+  background: var(--pl-warning-soft);
+  color: var(--pl-warning);
 }
 
 .preview-tag.invalid {
-  background: #fecaca;
-  color: #991b1b;
+  background: var(--pl-danger-border);
+  color: var(--pl-danger);
 }
 
 .preview-more {
@@ -555,7 +555,7 @@ async function onConfirm() {
 .workflow-step.active { color: var(--pl-primary-hover); }
 .workflow-step.active > span { color: #fff; background: var(--pl-primary); border-color: var(--pl-primary); box-shadow: 0 3px 8px rgba(52, 120, 246, .2); }
 .workflow-step.done { color: var(--pl-success); }
-.workflow-step.done > span { color: var(--pl-success); background: var(--pl-success-soft); border-color: #ccebe2; }
+.workflow-step.done > span { color: var(--pl-success); background: var(--pl-success-soft); border-color: var(--pl-success-border); }
 .transfer-form { padding: 14px 14px 1px; background: var(--pl-surface-subtle); border: 1px solid var(--pl-border); border-radius: 12px; }
 .transfer-form :deep(.el-form-item) { margin-bottom: 15px; }
 .transfer-form :deep(.el-form-item__label) { height: auto; margin-bottom: 6px; color: var(--pl-text-secondary); font-size: 12px; font-weight: 650; line-height: 1.35; }

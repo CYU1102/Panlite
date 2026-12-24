@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { DriveAdapter } from '../adapters/base'
 import type { DriveAccount } from '../shared/types'
 import type { TransferPlanObject, TransferPreviewItem } from '../shared/transfer-plan'
@@ -10,6 +10,7 @@ import { guardTaskAdapterMutations } from './task-operations'
 import type { TaskExtensionContext } from './task-extensions'
 import { sameTransferObject, TransferPlanError, TransferPlanService } from './transfer-plan-service'
 import type { StoredTransferResult } from './transfer-plan-store'
+import { uploadPreservingExisting, withUploadReplacementLock } from './upload-replacement'
 
 export interface TransferPlanDownloadInput {
   context: TaskExtensionContext
@@ -68,6 +69,8 @@ export async function executeTransferPlanTask(context: TaskExtensionContext, dep
     const directories = new Map<string, string>([['', plan.target.rootId]])
     for (const entry of document.snapshot.target) if (entry.object.isDir) directories.set(entry.relativePath, entry.object.fileId)
     const recorded = new Map(store.results(run.id).map(result => [result.itemId, result]))
+    // Reconcile counters once on resume in case an older run stopped between writes.
+    store.summarizeRun(run.id, token)
     for (const result of recorded.values()) if (result.status === 'success' && result.object?.isDir) directories.set(result.outputPath, result.remoteId!)
     let done = 0
     const progress = (fraction = 0, label?: string): void => {
@@ -76,7 +79,7 @@ export async function executeTransferPlanTask(context: TaskExtensionContext, dep
     }
     const save = (item: TransferPreviewItem, value: Omit<StoredTransferResult, 'itemId' | 'relativePath' | 'outputPath' | 'updatedAt'>): StoredTransferResult => {
       const result: StoredTransferResult = { itemId: item.id, relativePath: item.relativePath, outputPath: item.outputPath, updatedAt: store.now(), ...value }
-      store.putResult(run.id, result, token); recorded.set(item.id, result); store.summarizeRun(run.id, token)
+      store.putResult(run.id, result, token); recorded.set(item.id, result)
       return result
     }
     const sourceUnchanged = async (item: TransferPreviewItem): Promise<void> => {
@@ -154,16 +157,53 @@ export async function executeTransferPlanTask(context: TaskExtensionContext, dep
             await sourceUnchanged(item)
           }
           const existing = await targetBefore(item, parentId)
+          let preserved: TransferPlanObject | undefined
+          let remoteId: string | undefined
           if (existing) {
             if (item.action !== 'overwrite' || existing.isDir) throw new TransferPlanError('目标冲突与预演不一致', 'STALE_PREVIEW')
-            context.assertActive(); dispatched = true
-            await targetAdapter.delete(targetAccount, [existing.fileId])
-            touched.add(parentId)
           }
           context.assertActive()
-          let remoteId: string | undefined
-          if (item.mode === 'native_copy') {
+          if (existing && item.mode === 'staged_transfer') {
+            if (!localPath) throw new TransferPlanError('缺少已经校验的中转文件')
+            const stagedPath = localPath
+            const uploaded = await withUploadReplacementLock(JSON.stringify([targetAccount.id, parentId, existing.name]), () => uploadPreservingExisting({
+              adapter: targetAdapter, account: targetAccount, localPath: stagedPath, parentId,
+              existing: { id: existing.fileId, parentId, name: existing.name, isDir: false, size: existing.size, updatedAt: existing.updatedAt,
+                createdAt: 0, platform: targetAccount.platform, accountId: targetAccount.id },
+              expectedSize: item.source.size, assertActive: context.assertActive,
+              verifyUploaded: file => {
+                const uploadedHash = service.evidence(targetAccount, file).hash, expected = item.source.hash
+                if (expected && uploadedHash && expected.algorithm === uploadedHash.algorithm && expected.value !== uploadedHash.value) throw new UncertainTransferWrite()
+                return !!(expected && uploadedHash && expected.algorithm === uploadedHash.algorithm && expected.value === uploadedHash.value)
+              },
+              uploadOptions: { signal: context.signal, onProgress: value => progress(0.5 + value.percent / 200, `上传：${item.relativePath} (${Math.round(value.percent)}%)`) },
+              onPreserved: (backupName, temporaryName) => {
+                dispatched = true; touched.add(parentId)
+                context.log('info', `安全替换预留名称：原内容 ${backupName}，临时上传 ${temporaryName}；中断时请核对`)
+              },
+              onRetained: retained => { preserved = service.evidence(targetAccount, retained) },
+              onCleanupError: backupName => context.log('warn', `新文件已确认发布，原内容副本 ${backupName} 未清理，请核对后处理`),
+              onUnverified: backupName => context.log('warn', `缺少可比较的内容哈希，原内容副本 ${backupName} 已保留，请核对后处理`),
+            }))
+            remoteId = uploaded.fileId
+          } else if (item.mode === 'native_copy') {
             if (sourceAccount.id !== targetAccount.id || !sourceAdapter.copy || path.posix.basename(item.outputPath) !== item.source.name) throw new TransferPlanError('该项目无法精确使用原生复制')
+            if (existing) {
+              // Native copy cannot select a temporary filename. Keep the old bytes
+              // under an owned name until the new target has been confirmed.
+              const backupName = `.panlite-preserved-${randomUUID()}${path.posix.extname(existing.name).slice(0, 20)}`
+              const before = await service.directory(targetAccount, targetAdapter, parentId, context.signal)
+              if (before.some(file => file.name === backupName)) throw new TransferPlanError('原内容保留名冲突，请重新预演')
+              context.log('info', `原生覆盖保留原内容为 ${backupName}；中断时请在目标目录核对，不会自动重发`)
+              context.assertActive(); dispatched = true
+              await targetAdapter.rename(targetAccount, existing.fileId, backupName)
+              touched.add(parentId)
+              const after = await service.directory(targetAccount, targetAdapter, parentId, context.signal)
+              const backups = after.filter(file => file.name === backupName)
+              if (after.some(file => file.name === existing.name) || backups.length !== 1 || backups[0].isDir || backups[0].size !== existing.size) throw new UncertainTransferWrite()
+              preserved = service.evidence(targetAccount, backups[0])
+            }
+            context.assertActive()
             dispatched = true
             await sourceAdapter.copy(sourceAccount, [item.source.fileId], parentId)
           } else {
@@ -176,7 +216,22 @@ export async function executeTransferPlanTask(context: TaskExtensionContext, dep
           }
           touched.add(parentId)
           const object = await confirmWritten(item, parentId, remoteId)
-          return save(item, { status: 'success', remoteId: object.fileId, object })
+          if (preserved && item.mode === 'native_copy') {
+            const retainedBackup = preserved
+            const hashVerified = item.source.hash && object.hash && item.source.hash.algorithm === object.hash.algorithm && item.source.hash.value === object.hash.value
+            if (!hashVerified) context.log('warn', `缺少可比较的内容哈希，原内容副本 ${preserved.name} 已保留，请核对后处理`)
+            else try {
+              const files = await service.directory(targetAccount, targetAdapter, parentId, context.signal)
+              const matches = files.filter(file => file.name === preserved!.name)
+              if (matches.length !== 1 || !sameTransferObject(preserved, service.evidence(targetAccount, matches[0]))) throw new UncertainTransferWrite()
+              context.assertActive()
+              await targetAdapter.delete(targetAccount, [matches[0].id])
+              preserved = undefined
+            } catch {
+              context.log('warn', `新文件已确认复制，原内容副本 ${retainedBackup.name} 未清理，请核对后处理`)
+            }
+          }
+          return save(item, { status: 'success', remoteId: object.fileId, object, ...(preserved ? { preserved: { relativePath: path.posix.join(parent(item.outputPath), preserved.name), object: preserved } } : {}) })
         })
         context.assertActive()
         if (!result || result.itemId !== item.id) throw new UncertainTransferWrite()

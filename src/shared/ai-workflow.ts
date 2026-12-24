@@ -74,7 +74,7 @@ export interface AiWorkflowRun {
 export interface AiWorkflowResponse<T> { success: boolean; data?: T; error?: string; canceled?: boolean; filePath?: string }
 export const AI_WORKFLOW_CHANNELS = {
   list: 'ai:workflow-list', get: 'ai:workflow-get', start: 'ai:workflow-start',
-  resume: 'ai:workflow-resume', cancel: 'ai:workflow-cancel', export: 'ai:workflow-export',
+  resume: 'ai:workflow-resume', cancel: 'ai:workflow-cancel', remove: 'ai:workflow-delete', export: 'ai:workflow-export',
   templates: 'ai:workflow-templates', saveTemplate: 'ai:workflow-template-save', deleteTemplate: 'ai:workflow-template-delete',
 } as const
 export interface AiWorkflowApi {
@@ -83,6 +83,7 @@ export interface AiWorkflowApi {
   start(input: AiWorkflowStartInput): Promise<AiWorkflowResponse<AiWorkflowRun>>
   resume(id: string): Promise<AiWorkflowResponse<AiWorkflowRun>>
   cancel(id: string): Promise<AiWorkflowResponse<AiWorkflowRun>>
+  remove(id: string): Promise<AiWorkflowResponse<null>>
   export(id: string, format: 'json' | 'markdown'): Promise<AiWorkflowResponse<null>>
   templates(): Promise<AiWorkflowResponse<AiWorkflowTemplate[]>>
   saveTemplate(input: Omit<AiWorkflowTemplate, 'id' | 'updatedAt'> & { id?: string }): Promise<AiWorkflowResponse<AiWorkflowTemplate>>

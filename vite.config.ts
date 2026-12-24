@@ -61,6 +61,8 @@ function pdfAssets(): Plugin {
 }
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
+const devPort = Number(process.env.VITE_PORT || '5173')
+if (!Number.isInteger(devPort) || devPort < 1 || devPort > 65535) throw new Error('VITE_PORT must be an integer from 1 to 65535')
 
 export default defineConfig({
   define: {
@@ -78,6 +80,17 @@ export default defineConfig({
     }),
     Components({ dirs: [], dts: false, resolvers: [ElementPlusResolver({ importStyle: 'css' })] }),
     removeCrossorigin(),
+    {
+      name: 'panlite-dev-health',
+      configureServer(server) {
+        server.middlewares.use((request, response, next) => {
+          if (request.method !== 'GET' || request.url?.split('?')[0] !== '/__panlite_health') return next()
+          response.setHeader('Content-Type', 'application/json')
+          response.setHeader('Cache-Control', 'no-store')
+          response.end(JSON.stringify({ app: 'PanLite', projectRoot: __dirname }))
+        })
+      },
+    },
     copyWebviewPreload(),
     pdfAssets(),
   ],
@@ -120,6 +133,7 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5173,
+    port: devPort,
+    strictPort: true,
   },
 })

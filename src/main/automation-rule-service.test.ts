@@ -52,6 +52,19 @@ async function rule(trigger: AutomationTrigger = { kind: 'manual' }, kind: 'migr
 }
 
 describe('durable rules reuse the original task queue', () => {
+  it('reads the requested history page and returns the reconciled rule', async () => {
+    const created = await rule()
+    const older = store.claim(created, 'fixture:older')
+    store.patchRun(older.id, { status: 'success' })
+    const latest = store.claim(created, 'fixture:latest')
+    store.patchRun(latest.id, { status: 'running', taskId: 'completed-task' })
+    db.prepare("INSERT INTO fixture_tasks(id,status,payload) VALUES(?,'success','{}')").run('completed-task')
+
+    expect(await service.listRuns({ ruleId: created.id, page: 2, pageSize: 1 })).toMatchObject({
+      success: true, runs: [{ id: older.id }], total: 2, page: 2, pageSize: 1,
+      rule: { id: created.id, lastRunId: latest.id, lastSuccessAt: now },
+    })
+  })
   it('dry-runs the plan with no queue writes or success cursor advancement', async () => {
     const created = await rule()
     expect(await service.dryRun(created.id)).toMatchObject({ success: true, preview: { writeCount: 10 } })

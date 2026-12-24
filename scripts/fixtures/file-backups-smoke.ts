@@ -76,7 +76,13 @@ app.whenReady().then(async () => {
     const uploadsBeforeReuse = writes.filter(item => item.action === 'upload').length, snapshotsBeforeReuse = service.store.snapshots(planId).length
     await click(win, '备份预演'); await click(win, '生成备份预演'); await waitFor(win, 'document.querySelector(".backup-preview-panel").textContent.includes("源内容无变化")'); await confirm(win, '确认备份预演'); await click(win, '确认执行备份'); await waitFor(win, 'document.body.textContent.includes("源内容无变化，复用已有已校验版本，0 上传")')
     if (writes.filter(item => item.action === 'upload').length !== uploadsBeforeReuse || service.store.snapshots(planId).length !== snapshotsBeforeReuse || !directReads) throw new Error('Unchanged backup did not reuse verified version')
-    setSetting('theme', 'dark'); win.setSize(960, 900); await win.loadURL('about:blank'); await win.loadFile(path.join(__dirname, '../../renderer/index.html'), { hash: '/file-backups' }); await waitFor(win, 'document.querySelectorAll(".snapshot-table tbody tr").length===3'); await click(win, '版本与恢复'); await scrollTo(win, '.backup-versions'); screenshots.push(await capture(win, 'dark', 'file-backups-versions-dark-960.png'))
+    setSetting('theme', 'dark'); win.setSize(960, 900); await win.loadURL('about:blank')
+    await win.loadFile(path.join(__dirname, '../../renderer/index.html'), { hash: '/file-backups' })
+    // Versions are fetched only when the user opens this tab.
+    await click(win, '版本与恢复')
+    await waitFor(win, 'document.querySelectorAll(".snapshot-table tbody tr").length===3')
+    await scrollTo(win, '.backup-versions')
+    screenshots.push(await capture(win, 'dark', 'file-backups-versions-dark-960.png'))
     await evaluate(win, `document.querySelector('input[aria-label="选择版本${versions[0].id}"]').closest('tr').querySelector('button').click()`); await waitFor(win, '!!document.querySelector(".restore-form")'); nativeSelection = restoreRoot; await click(win, '选择恢复目录'); await click(win, '生成恢复预演'); await waitFor(win, '!!document.querySelector(".restore-preview .backup-table")'); await scrollTo(win, '.restore-preview'); screenshots.push(await capture(win, 'dark', 'file-backups-restore-dark-960.png'))
     const beforeRestore = new Set(service.store.jobs(planId).map(job => job.id)); await confirm(win, '确认恢复范围'); await click(win, '确认执行恢复'); const restored = await waitJob('restore', beforeRestore); await click(win, '刷新本页报告'); await waitFor(win, '!document.querySelector("input[aria-label=备份计划名称]").disabled')
     if (readFileSync(path.join(restoreRoot, '版本说明-001.txt'), 'utf8') !== 'VERSION-ONE' || !statSync(path.join(restoreRoot, '空目录')).isDirectory() || existsSync(path.join(restoreRoot, '忽略.tmp'))) throw new Error('Restored historic content/empty directory/exclusion mismatch')

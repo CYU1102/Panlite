@@ -56,6 +56,7 @@ const BAIDU_ERROR_CODES: Record<number, string> = {
   [20]: '转存失败，容量不足',
   [105]: '链接错误，所访问的页面不存在',
   [404]: '转存失败，秒传无效',
+  [9019]: '需要 OAuth 授权验证（当前 Cookie 账号不支持官方上传/下载，请在账号管理添加百度 OAuth 授权）',
 }
 
 function getBaiduErrorMessage(errno: number, action: string): string {
@@ -69,6 +70,10 @@ interface BaiduUserInfo { uk: string; baidu_name: string; netdisk_name: string; 
 interface BaiduFileItem { fs_id: number; path: string; server_filename: string; isdir: number; size: number; local_ctime: number; local_mtime: number; server_ctime: number; server_mtime: number; category: number }
 interface BaiduFileListData { list: BaiduFileItem[]; has_more: number; errno?: number }
 interface BaiduSearchData { list: BaiduFileItem[]; has_more?: number; errno?: number }
+
+function hasMoreBaiduFiles(items: BaiduFileItem[], pageSize: number, hasMore?: number | boolean): boolean {
+  return hasMore === undefined ? items.length >= pageSize : Boolean(hasMore)
+}
 interface BaiduCreateData { fs_id: number; path: string; isdir: number; create_time: number }
 interface BaiduFileOperateData { errno: number; errmsg?: string; info?: { path: string; newname?: string; errno?: number }[] }
 interface BaiduFileMeta { dlink?: string; filename?: string; size?: number; fs_id?: number; errno?: number; errmsg?: string }
@@ -493,21 +498,18 @@ async function baiduRequest<T>(
         if (!options.extraHeaders?.['Content-Type']) {
           request.setHeader('Content-Type', 'application/x-www-form-urlencoded')
         }
-        request.setHeader('Content-Length', String(Buffer.byteLength(formStr)))
         request.write(formStr)
       } else if (typeof options.body === 'string') {
         // 字符串 body 直接发送
         if (!options.extraHeaders?.['Content-Type']) {
           request.setHeader('Content-Type', 'application/x-www-form-urlencoded')
         }
-        request.setHeader('Content-Length', String(Buffer.byteLength(options.body)))
         request.write(options.body)
       } else {
         const bodyStr = JSON.stringify(options.body)
         if (!options.extraHeaders?.['Content-Type']) {
           request.setHeader('Content-Type', 'application/json')
         }
-        request.setHeader('Content-Length', String(Buffer.byteLength(bodyStr)))
         request.write(bodyStr)
       }
     }
@@ -878,7 +880,7 @@ export class BaiduAdapter implements DriveAdapter {
       const list = resAny.list
       if (!Array.isArray(list)) throw new Error('百度文件列表响应无效')
       allItems.push(...list)
-      if (resAny.has_more === 0 || resAny.has_more === false || list.length < pageSize) { complete = true; break }
+      if (!hasMoreBaiduFiles(list, pageSize, resAny.has_more)) { complete = true; break }
       if (requestDelayMs > 0) await sleep(requestDelayMs)
     }
     if (!complete) throw new Error('百度文件列表或搜索达到分页上限，结果不完整')
@@ -928,7 +930,7 @@ export class BaiduAdapter implements DriveAdapter {
         const items = res.list
         if (!Array.isArray(items)) throw new Error('百度文件列表响应无效')
         allItems.push(...items)
-        if (res.has_more === 0 || res.has_more === false || items.length < pageSize) { complete = true; break }
+        if (!hasMoreBaiduFiles(items, pageSize, res.has_more)) { complete = true; break }
         if (requestDelayMs > 0) await sleep(requestDelayMs)
       }
       if (!complete) throw new Error('百度文件列表达到分页上限，结果不完整')
@@ -961,7 +963,7 @@ export class BaiduAdapter implements DriveAdapter {
         const items = res.list
         if (!Array.isArray(items)) throw new Error('百度搜索列表响应无效')
         allItems.push(...items)
-        if (res.has_more === 0 || res.has_more === false || items.length < pageSize) { complete = true; break }
+        if (!hasMoreBaiduFiles(items, pageSize, res.has_more)) { complete = true; break }
         if (requestDelayMs > 0) await sleep(requestDelayMs)
       }
       if (!complete) throw new Error('百度搜索达到分页上限，结果不完整')
@@ -1009,35 +1011,64 @@ export class BaiduAdapter implements DriveAdapter {
 
   async rename(account: DriveAccount, fileId: string, newName: string): Promise<void> {
     if (!fileId || !fileId.startsWith('/')) throw new Error(`Baidu rename: invalid file path "${fileId}"`)
+    const filelist = JSON.stringify([{ path: fileId, newname: newName }])
+    if (this.isCookieLogin(account)) {
+      const bdstoken = await this.fetchBdstoken(account)
+      const res = await baiduRequest<BaiduFileOperateData>(`${BAIDU_BASE}/api/filemanager`, '', {
+        method: 'POST', params: { opera: 'rename', bdstoken }, ...this.cookieRequestOptions(account),
+        formBody: true, body: { async: 0, filelist },
+      })
+      checkBaiduFileOperation(res, 'rename')
+      return
+    }
     const token = await this.ensureToken(account)
     const res = await baiduRequest<BaiduFileOperateData>(`${BAIDU_API}/file`, token, {
-      method: 'POST', params: { method: 'filemanager', access_token: token, opera: 'rename' }, ...this.cookieRequestOptions(account),
+      method: 'POST', params: { method: 'filemanager', access_token: token, opera: 'rename' },
       formBody: true,
-      body: { async: 0, filelist: JSON.stringify([{ path: fileId, newname: newName }]) },
+      body: { async: 0, filelist },
     })
     checkBaiduFileOperation(res, 'rename')
   }
 
   async move(account: DriveAccount, fileIds: string[], targetDirId: string): Promise<void> {
     for (const fid of fileIds) if (!fid || !fid.startsWith('/')) throw new Error(`Baidu move: invalid file path "${fid}"`)
-    const token = await this.ensureToken(account)
     const dest = targetDirId === '0' ? '/' : targetDirId
-    const filelist = fileIds.map((filePath) => ({ path: filePath, dest, newname: '' }))
+    const filelist = JSON.stringify(fileIds.map((filePath) => ({ path: filePath, dest, newname: '' })))
+    if (this.isCookieLogin(account)) {
+      const bdstoken = await this.fetchBdstoken(account)
+      const res = await baiduRequest<BaiduFileOperateData>(`${BAIDU_BASE}/api/filemanager`, '', {
+        method: 'POST', params: { opera: 'move', bdstoken }, ...this.cookieRequestOptions(account),
+        formBody: true, body: { async: 0, filelist },
+      })
+      checkBaiduFileOperation(res, 'move')
+      return
+    }
+    const token = await this.ensureToken(account)
     const res = await baiduRequest<BaiduFileOperateData>(`${BAIDU_API}/file`, token, {
-      method: 'POST', params: { method: 'filemanager', access_token: token, opera: 'move' }, ...this.cookieRequestOptions(account),
+      method: 'POST', params: { method: 'filemanager', access_token: token, opera: 'move' },
       formBody: true,
-      body: { async: 0, filelist: JSON.stringify(filelist) },
+      body: { async: 0, filelist },
     })
     checkBaiduFileOperation(res, 'move')
   }
 
   async delete(account: DriveAccount, fileIds: string[]): Promise<void> {
     for (const fid of fileIds) if (!fid || !fid.startsWith('/')) throw new Error(`Baidu delete: invalid file path "${fid}"`)
+    const filelist = JSON.stringify(fileIds)
+    if (this.isCookieLogin(account)) {
+      const bdstoken = await this.fetchBdstoken(account)
+      const res = await baiduRequest<BaiduFileOperateData>(`${BAIDU_BASE}/api/filemanager`, '', {
+        method: 'POST', params: { opera: 'delete', bdstoken }, ...this.cookieRequestOptions(account),
+        formBody: true, body: { async: 0, filelist },
+      })
+      checkBaiduFileOperation(res, 'delete')
+      return
+    }
     const token = await this.ensureToken(account)
     const res = await baiduRequest<BaiduFileOperateData>(`${BAIDU_API}/file`, token, {
-      method: 'POST', params: { method: 'filemanager', access_token: token, opera: 'delete' }, ...this.cookieRequestOptions(account),
+      method: 'POST', params: { method: 'filemanager', access_token: token, opera: 'delete' },
       formBody: true,
-      body: { async: 0, filelist: JSON.stringify(fileIds) },
+      body: { async: 0, filelist },
     })
     checkBaiduFileOperation(res, 'delete')
   }
@@ -1425,6 +1456,145 @@ export class BaiduAdapter implements DriveAdapter {
     }
     options?.signal?.throwIfAborted()
 
+    // Cookie 登录直接走百度网盘网页端 /api/precreate + PCS superfile2(app_id=250528) + /api/create，免 OAuth
+    if (this.isCookieLogin(account)) {
+      const cookies = this.getBaiduCookies(account)
+      const bdstoken = await this.fetchBdstoken(account)
+      const webHeaders = {
+        Cookie: cookies,
+        'User-Agent': 'pan.baidu.com',
+        Referer: 'https://pan.baidu.com/disk/home',
+      }
+      const preBody = new URLSearchParams({
+        path: targetPath,
+        size: String(fileSize),
+        isdir: '0',
+        autoinit: '1',
+        rtype: options?.overwrite ? '2' : '0',
+        block_list: JSON.stringify(sliceMd5List),
+      }).toString()
+      const preRes = await fetch(`${BAIDU_BASE}/api/precreate?app_id=250528&web=1&bdstoken=${encodeURIComponent(bdstoken)}`, {
+        method: 'POST',
+        signal: options?.signal,
+        headers: { ...webHeaders, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: preBody,
+      })
+      const preData = await preRes.json() as any
+      options?.signal?.throwIfAborted()
+      if (!preRes.ok || preData.errno !== 0) {
+        throw new Error(`预创建失败: ${getBaiduErrorMessage(Number(preData.errno ?? -1), '上传')}`)
+      }
+      if (preData.return_type === 2) {
+        log.info(`Baidu(cookie): rapid upload success (return_type=2) for ${fileName}`)
+        return completedUpload(typeof preData.path === 'string' && preData.path.startsWith('/') ? preData.path : targetPath)
+      }
+      const uploadId = preData.uploadid
+      const blockList = preData.block_list
+      if (typeof uploadId !== 'string' || !uploadId || !Array.isArray(blockList)
+        || blockList.some(value => !Number.isInteger(value) || value < 0 || value >= totalSlices)) {
+        throw new Error('百度预创建响应缺少有效的上传 ID 或分片列表')
+      }
+
+      const locRes = await fetch(
+        `https://d.pcs.baidu.com/rest/2.0/pcs/file?method=locateupload&app_id=250528&es=1&esl=1&ver=4.0&dtype=1&ehps=0&path=${encodeURIComponent(targetPath)}&uploadid=${encodeURIComponent(uploadId)}`,
+        { signal: options?.signal, headers: webHeaders },
+      )
+      const locData = await locRes.json().catch(() => ({})) as { host?: string }
+      const uploadHost = locData.host || 'c.pcs.baidu.com'
+
+      const uploadFd = fs.openSync(localFilePath, 'r')
+      const pendingSlices = Array.from({ length: totalSlices }, (_, idx) => idx).filter(idx => blockList.includes(idx))
+      const uploadConcurrency = Math.min(3, Math.max(1, pendingSlices.length))
+      const uploadStartedAt = Date.now()
+      const batchController = new AbortController()
+      const onParentAbort = (): void => batchController.abort(options?.signal?.reason)
+      if (options?.signal?.aborted) onParentAbort()
+      else options?.signal?.addEventListener('abort', onParentAbort, { once: true })
+      let sliceCursor = 0
+      let uploadedBytes = 0
+
+      const uploadSliceWorker = async (): Promise<void> => {
+        while (true) {
+          batchController.signal.throwIfAborted()
+          const pos = sliceCursor++
+          if (pos >= pendingSlices.length) return
+          const i = pendingSlices[pos]
+          const start = i * sliceSize
+          const end = Math.min(start + sliceSize, fileSize)
+          const chunkSize = end - start
+          const slice = Buffer.allocUnsafe(chunkSize)
+          const bytesRead = fs.readSync(uploadFd, slice, 0, chunkSize, start)
+          if (bytesRead !== chunkSize) throw new Error('上传文件在读取过程中发生变化')
+          const boundary = '----WebKitFormBoundary' + Math.random().toString(36).substring(2)
+          const multipart = Buffer.concat([
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="blob"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+            slice,
+            Buffer.from(`\r\n--${boundary}--\r\n`),
+          ])
+          const upRes = await fetch(
+            `https://${uploadHost}/rest/2.0/pcs/superfile2?method=upload&app_id=250528&type=tmpfile&path=${encodeURIComponent(targetPath)}&uploadid=${encodeURIComponent(uploadId)}&partseq=${i}`,
+            {
+              method: 'POST',
+              signal: batchController.signal,
+              headers: { ...webHeaders, 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+              body: multipart,
+            },
+          )
+          if (!upRes.ok) throw new Error(`上传分片 ${i + 1} 失败 (HTTP ${upRes.status})`)
+          const upJson = await upRes.json() as { error_code?: number; errno?: number; error_msg?: string; errmsg?: string; md5?: string }
+          if (upJson.error_code || upJson.errno) {
+            throw new Error(`上传分片 ${i + 1} 失败: ${upJson.error_msg || upJson.errmsg || 'unknown'}`)
+          }
+          if (typeof upJson.md5 !== 'string' || upJson.md5.toLowerCase() !== sliceMd5List[i]) {
+            throw new Error(`上传分片 ${i + 1} 未返回匹配的 MD5`)
+          }
+          uploadedBytes += chunkSize
+          const elapsedSec = Math.max(0.1, (Date.now() - uploadStartedAt) / 1000)
+          options?.onProgress?.({
+            loaded: uploadedBytes,
+            total: fileSize,
+            percent: fileSize > 0 ? Math.min(99, Math.round((uploadedBytes / fileSize) * 100)) : 0,
+            speed: Math.round(uploadedBytes / elapsedSec),
+          })
+        }
+      }
+
+      try {
+        await Promise.all(Array.from({ length: uploadConcurrency }, () => uploadSliceWorker().catch((err) => {
+          batchController.abort(err)
+          throw err
+        })))
+      } finally {
+        options?.signal?.removeEventListener('abort', onParentAbort)
+        fs.closeSync(uploadFd)
+      }
+
+      options?.signal?.throwIfAborted()
+      const createBody = new URLSearchParams({
+        path: targetPath,
+        size: String(fileSize),
+        isdir: '0',
+        rtype: options?.overwrite ? '2' : '0',
+        uploadid: uploadId,
+        block_list: JSON.stringify(sliceMd5List),
+      }).toString()
+      const createRes = await fetch(`${BAIDU_BASE}/api/create?a=commit&app_id=250528&web=1&bdstoken=${encodeURIComponent(bdstoken)}`, {
+        method: 'POST',
+        signal: options?.signal,
+        headers: { ...webHeaders, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: createBody,
+      })
+      const createData = await createRes.json() as any
+      if (!createRes.ok || createData.errno !== 0) {
+        throw new Error(`创建文件失败: ${getBaiduErrorMessage(Number(createData.errno ?? -1), '上传')}`)
+      }
+      if (typeof createData.path !== 'string' || !createData.path.startsWith('/')) {
+        throw new Error('百度创建文件响应缺少有效路径')
+      }
+      log.info(`Baidu(cookie): upload success for ${fileName} -> ${createData.path}`)
+      return completedUpload(createData.path)
+    }
+
     // 1. 尝试秒传
     try {
       const rapidRes = await baiduRequest<any>(
@@ -1539,7 +1709,6 @@ export class BaiduAdapter implements DriveAdapter {
         }
         options?.signal?.addEventListener('abort', abortRequest, { once: true })
         request.setHeader('Content-Type', `multipart/form-data; boundary=${boundary}`)
-        request.setHeader('Content-Length', String(body.length))
         request.setHeader('User-Agent', this.accountUserAgent(account))
         if (account.credential.cookies) request.setHeader('Cookie', account.credential.cookies)
         request.write(body)
@@ -1649,6 +1818,32 @@ export class BaiduAdapter implements DriveAdapter {
   }
 
   /**
+   * 百度 Cookie 登录使用 PCS 接口（app_id=250528）直接获取下载直链，无需 OAuth，支持 Range 206 断点续传与流式预览。
+   */
+  private async getCookieDownloadUrl(account: DriveAccount, fileId: string): Promise<string> {
+    const cookies = this.getBaiduCookies(account)
+    const filePath = fileId.startsWith('/') ? fileId : `/${fileId}`
+    const pcsUa = 'netdisk;P2SP;3.0.0.8;netdisk;11.12.3;PC;PC-Windows;android-android;11.0;JSbridge4.4.0'
+    try {
+      const res = await fetch(
+        `https://d.pcs.baidu.com/rest/2.0/pcs/file?method=locatedownload&app_id=250528&ver=4.0&path=${encodeURIComponent(filePath)}`,
+        {
+          headers: { Cookie: cookies, 'User-Agent': pcsUa },
+          signal: AbortSignal.timeout(15_000),
+        },
+      )
+      if (res.ok) {
+        const data = await res.json() as { urls?: Array<{ url?: string }> }
+        const firstUrl = data.urls?.find(item => typeof item?.url === 'string' && item.url.startsWith('http'))?.url
+        if (firstUrl) return firstUrl
+      }
+    } catch (err) {
+      log.warn('Baidu cookie locatedownload failed, falling back to direct PCS download:', String(err))
+    }
+    return `https://d.pcs.baidu.com/rest/2.0/pcs/file?method=download&app_id=250528&path=${encodeURIComponent(filePath)}`
+  }
+
+  /**
    * 获取下载链接
    */
   async getDownloadSource(account: DriveAccount, fileId: string): Promise<DriveDownloadSource> {
@@ -1659,33 +1854,13 @@ export class BaiduAdapter implements DriveAdapter {
   }
 
   async getDownloadUrl(account: DriveAccount, fileId: string): Promise<string> {
-    const token = await this.ensureToken(account)
-    const cookies = this.isCookieLogin(account) ? account.credential.cookies : undefined
-    const fsId = await this.resolveFileFsId(account, fileId)
-
-    try {
-      const info = await this.fetchFileMeta(account, fsId, token)
-      return this.appendAccessToken(info.dlink || '', token)
-    } catch (metaError) {
-      // Cookie 登录仍支持网页端接口，这是百度桌面端目前使用的兼容路径。
-      if (cookies) {
-        const bdstoken = await this.fetchBdstoken(account)
-        const webRes = await baiduRequest<{ errno?: number; errmsg?: string; dlink?: Array<{ dlink?: string }> }>(
-          `${BAIDU_BASE}/api/download`, '', {
-            params: { fid_list: `[${fsId}]`, type: 'dlink', vip: '2', bdstoken },
-            ...this.cookieRequestOptions(account),
-          },
-        )
-        const dlink = webRes.dlink?.[0]?.dlink
-        if (webRes.errno === 0 && dlink) return dlink
-        const webError = `${String(metaError)}；网页下载接口 errno=${webRes.errno ?? 'n/a'} ${webRes.errmsg || ''}`.trim()
-        if (/9019|need verify|OAuth 授权/.test(String(metaError))) {
-          throw new Error(String(metaError))
-        }
-        throw new Error(webError)
-      }
-      throw metaError
+    if (this.isCookieLogin(account)) {
+      return this.getCookieDownloadUrl(account, fileId)
     }
+    const token = await this.ensureToken(account)
+    const fsId = await this.resolveFileFsId(account, fileId)
+    const info = await this.fetchFileMeta(account, fsId, token)
+    return this.appendAccessToken(info.dlink || '', token)
   }
 
   /**
@@ -1699,33 +1874,26 @@ export class BaiduAdapter implements DriveAdapter {
   ): Promise<DownloadResult> {
     options?.signal?.throwIfAborted()
 
-    const token = await this.ensureToken(account)
-    const cookies = this.isCookieLogin(account) ? account.credential.cookies : undefined
-    const fsId = await this.resolveFileFsId(account, fileId)
-
-    let fileInfo: BaiduFileMeta
-    try {
-      fileInfo = await this.fetchFileMeta(account, fsId, token)
-    } catch (metaError) {
-      // Cookie 登录回退到网页下载接口（/api/download）。
-      if (!cookies) throw metaError
-      const bdstoken = await this.fetchBdstoken(account)
-      const webRes = await baiduRequest<{ errno?: number; errmsg?: string; dlink?: Array<{ dlink?: string; filename?: string; size?: number }> }>(
-        `${BAIDU_BASE}/api/download`, '', {
-          params: { fid_list: `[${fsId}]`, type: 'dlink', vip: '2', bdstoken },
-          ...this.cookieRequestOptions(account),
-        },
+    if (this.isCookieLogin(account)) {
+      const downloadUrl = await this.getCookieDownloadUrl(account, fileId)
+      const fileName = options?.fileName || fileId.split('/').filter(Boolean).pop() || 'download'
+      const localPath = resolvePathInside(localDirPath, sanitizeFileName(fileName))
+      const response = await this.fetchBaiduDownload(downloadUrl, account, '', options?.signal)
+      const rotatedCookies = mergeSetCookieHeaders(
+        account.credential.cookies || '',
+        getFetchSetCookieHeaders(response.headers),
       )
-      const webInfo = webRes.dlink?.[0]
-      if (webRes.errno !== 0 || !webInfo?.dlink) {
-        const webError = `${String(metaError)}；网页下载接口 errno=${webRes.errno ?? 'n/a'} ${webRes.errmsg || ''}`.trim()
-        if (/9019|need verify|OAuth 授权/.test(String(metaError))) {
-          throw new Error(String(metaError))
-        }
-        throw new Error(webError)
+      if (rotatedCookies && rotatedCookies !== account.credential.cookies) {
+        this.persistRotatedCookies(account, rotatedCookies)
       }
-      fileInfo = webInfo
+      const totalSize = Number(response.headers.get('content-length')) || 0
+      const loaded = await writeDownloadResponse(response, localPath, options, totalSize)
+      return { success: true, localPath, fileName, fileSize: loaded }
     }
+
+    const token = await this.ensureToken(account)
+    const fsId = await this.resolveFileFsId(account, fileId)
+    const fileInfo = await this.fetchFileMeta(account, fsId, token)
 
     const fileName = options?.fileName || fileInfo.filename || `file_${fsId}`
     const fileSize = fileInfo.size || 0
@@ -1734,16 +1902,6 @@ export class BaiduAdapter implements DriveAdapter {
 
     // dlink 可能先返回 302 到 CDN，fetch 会跟随重定向；OAuth dlink 需附带 access_token。
     const response = await this.fetchBaiduDownload(downloadUrl, account, token, options?.signal)
-
-    if (cookies) {
-      const rotatedCookies = mergeSetCookieHeaders(
-        account.credential.cookies || '',
-        getFetchSetCookieHeaders(response.headers),
-      )
-      if (rotatedCookies && rotatedCookies !== account.credential.cookies) {
-        this.persistRotatedCookies(account, rotatedCookies)
-      }
-    }
 
     if (!response.ok) {
       throw new Error(`下载失败: ${response.statusText}`)

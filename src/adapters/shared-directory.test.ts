@@ -75,3 +75,13 @@ it('rejects repeated numeric pages and changing totals', () => {
   const changing = new SharedDirectoryPages(); changing.accept(['a'], 1, { _total: 2 })
   expect(() => changing.accept(['b'], 1, { _total: 3 })).toThrow(/发生变化/)
 })
+
+it('keeps a known total authoritative when later share pages omit metadata', () => {
+  const pages = new SharedDirectoryPages()
+  expect(pages.accept(['a', 'b'], 2, { _total: 4 })).toBe(true)
+  expect(() => pages.accept(['c'], 2)).toThrow(/不完整/)
+})
+
+it('retains the strict zero-total share contract independently of native-list sentinels', () => {
+  expect(() => new SharedDirectoryPages().accept(['a'], 2, { _total: 0 })).toThrow(/不完整/)
+})

@@ -1,9 +1,10 @@
+import { dbCrawlerSourceToConfig, dbTgChannelToConfig } from './search-source-config'
 import { fetchSearchText } from './crawler-utils'
 import type { SearchResultItem } from '../shared/types'
 import { PAN_PATTERNS } from '../shared/constants'
-import { getActiveSearchSources, getActiveTgChannels, getActiveCrawlerSources, type DbSearchSource, type DbTgChannel, type DbCrawlerSource } from './db'
-import { searchTgChannels, type TgChannelConfig } from './tg-crawler'
-import { searchCrawlerSources, type CrawlerSourceConfig } from './crawler-engine'
+import { getActiveSearchSources, getActiveTgChannels, getActiveCrawlerSources, type DbSearchSource } from './db'
+import { searchTgChannels } from './tg-crawler'
+import { searchCrawlerSources } from './crawler-engine'
 import log from 'electron-log'
 
 // 导出searchApi函数供stream-search使用
@@ -251,39 +252,6 @@ async function searchWithConcurrency(sources: DbSearchSource[], keyword: string)
 }
 
 // ── 搜索调度 ──
-
-/**
- * 将数据库TG频道配置转换为爬虫配置
- */
-function dbTgChannelToConfig(channel: DbTgChannel): TgChannelConfig {
-  return {
-    name: channel.name,
-    channel: channel.channel,
-    platform: channel.platform,
-    maxCount: channel.max_count,
-    weight: channel.weight,
-    status: channel.status,
-  }
-}
-
-/**
- * 将数据库爬虫源配置转换为爬虫配置
- */
-function dbCrawlerSourceToConfig(source: DbCrawlerSource): CrawlerSourceConfig {
-  return {
-    name: source.name,
-    url: source.url,
-    platform: source.platform,
-    maxCount: source.max_count,
-    weight: source.weight,
-    status: source.status,
-    htmlItem: source.html_item,
-    htmlTitle: source.html_title,
-    htmlUrl: source.html_url,
-    htmlUrl2: source.html_url2,
-    htmlType: source.html_type,
-  }
-}
 
 /**
  * 执行全网资源搜索

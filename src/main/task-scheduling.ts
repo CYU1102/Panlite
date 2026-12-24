@@ -1,7 +1,7 @@
 import { getDb, getSetting, type DbTask } from './db'
 import { readTaskSchedule, writeTaskSchedule } from './task-scheduling-store'
-import { getTransferRuntimeSettings, isInTransferWindow } from './transfer-runtime'
-import type { TaskScheduleInfo } from '../shared/task-scheduling'
+import { isInTransferWindow } from './transfer-runtime'
+import type { TaskSchedule, TaskScheduleInfo } from '../shared/task-scheduling'
 
 const TRANSFERS = new Set(['upload', 'download', 'cloud_transfer', 'batch_transfer', 'transfer', 'planned_transfer', 'subscription_sync', 'file_backup', 'file_restore', 'file_backup_prune'])
 
@@ -11,7 +11,14 @@ export class TaskWindowClosedError extends Error {
 
 export function taskScheduleInfo(task: Pick<DbTask, 'id' | 'task_type' | 'status'>, date = new Date()): TaskScheduleInfo {
   const schedule = readTaskSchedule(getDb(), task.id)
-  const window = schedule.window ?? (TRANSFERS.has(task.task_type) ? getTransferRuntimeSettings().scheduledWindow : '')
+  const inheritedWindow = schedule.window === null && TRANSFERS.has(task.task_type)
+    ? (getSetting('transferScheduledWindow')?.value || '').trim()
+    : ''
+  return describeTaskSchedule(task.task_type, schedule, inheritedWindow, date)
+}
+
+export function describeTaskSchedule(taskType: string, schedule: TaskSchedule, inheritedWindow: string, date: Date): TaskScheduleInfo {
+  const window = schedule.window ?? (TRANSFERS.has(taskType) ? inheritedWindow : '')
   if (schedule.notBefore !== null && schedule.notBefore > date.getTime()) {
     return { ...schedule, waitReason: '等待指定开始时间', nextEligibleAt: schedule.notBefore }
   }

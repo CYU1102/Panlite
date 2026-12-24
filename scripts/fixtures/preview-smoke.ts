@@ -1,12 +1,15 @@
 import { app, BrowserWindow, net, protocol } from 'electron'
 import { createServer } from 'node:http'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { FilePreviewService } from '../../src/main/file-preview'
+import { verifyMediaPlayback } from './verify-media-playback'
 
 const profile = process.env.PANLITE_PREVIEW_SMOKE_PROFILE!
 const output = process.env.PANLITE_PREVIEW_SMOKE_OUTPUT!
-if (!profile || !output) throw new Error('Isolated smoke profile and output are required')
+const mediaFixtures = process.env.PANLITE_PREVIEW_SMOKE_FIXTURES!
+if (!profile || !output || !mediaFixtures) throw new Error('Isolated smoke profile, output and media fixtures are required')
 app.setPath('userData', profile)
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 protocol.registerSchemesAsPrivileged([{ scheme: 'panlite-preview', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }])
@@ -68,28 +71,22 @@ app.whenReady().then(async () => {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } })
   try {
     await win.loadURL('data:text/html,<html><body style="margin:20px;font:16px Arial;background:white"><h2>PanLite online preview runtime verification</h2><main></main></body></html>')
-    const media = await win.webContents.executeJavaScript(`(async () => {
+    const image = await win.webContents.executeJavaScript(`(() => {
       const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;
       document.body.append(canvas);const context=canvas.getContext('2d');let frame=0;
       const draw=()=>{context.fillStyle='#18365c';context.fillRect(0,0,320,180);context.fillStyle='#fff';context.font='24px Arial';context.fillText('PanLite preview '+frame++,20,90)};
-      draw();const stream=canvas.captureStream(15);const chunks=[];
-      const recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8'});
-      recorder.ondataavailable=event=>chunks.push(event.data);const stopped=new Promise(resolve=>recorder.onstop=resolve);
-      recorder.start();const timer=setInterval(draw,66);await new Promise(resolve=>setTimeout(resolve,1600));recorder.stop();clearInterval(timer);await stopped;stream.getTracks().forEach(track=>track.stop());
-      const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());const image=canvas.toDataURL('image/png').split(',')[1];canvas.remove();
-      let mp4=null;
-      if(MediaRecorder.isTypeSupported('video/mp4;codecs=avc1.42001E')) {
-        document.body.append(canvas);const mp4Stream=canvas.captureStream(15);const mp4Chunks=[];
-        const mp4Recorder=new MediaRecorder(mp4Stream,{mimeType:'video/mp4;codecs=avc1.42001E'});
-        mp4Recorder.ondataavailable=event=>mp4Chunks.push(event.data);const mp4Stopped=new Promise(resolve=>mp4Recorder.onstop=resolve);
-        mp4Recorder.start();const mp4Timer=setInterval(draw,66);await new Promise(resolve=>setTimeout(resolve,1600));mp4Recorder.stop();clearInterval(mp4Timer);await mp4Stopped;mp4Stream.getTracks().forEach(track=>track.stop());canvas.remove();
-        mp4=btoa(String.fromCharCode(...new Uint8Array(await new Blob(mp4Chunks).arrayBuffer())));
-      }
-      return {video:btoa(String.fromCharCode(...bytes)),image,mp4};
+      draw();const image=canvas.toDataURL('image/png').split(',')[1];canvas.remove();return image;
     })()`)
-    assets.set('video.webm', Buffer.from(media.video, 'base64'))
-    assets.set('image.png', Buffer.from(media.image, 'base64'))
-    if (media.mp4) assets.set('h264.mp4', Buffer.from(media.mp4, 'base64'))
+    const manifest = JSON.parse(readFileSync(join(mediaFixtures, 'manifest.json'), 'utf8'))
+    for (const fileName of ['video.webm', 'h264.mp4']) {
+      const bytes = readFileSync(join(mediaFixtures, fileName))
+      const sha256 = createHash('sha256').update(bytes).digest('hex')
+      const expected = manifest.assets.find((asset: { fileName: string }) => asset.fileName === fileName)
+      if (!expected || bytes.length !== expected.bytes || sha256 !== expected.sha256) throw new Error(`${fileName}: synthetic media fixture size/SHA-256 mismatch`)
+      assets.set(fileName, bytes)
+    }
+    assets.set('image.png', Buffer.from(image, 'base64'))
+    for (const [fileName, bytes] of assets) writeFileSync(join(output, `fixture-${fileName}`), bytes)
     const previews = []
     for (const fileName of assets.keys()) previews.push(await service.createSession({ accountId: 'smoke', fileId: fileName, fileName,
       fileSize: fileName === 'video.webm' ? 5 * 1024 ** 3 : assets.get(fileName)!.length },
@@ -98,14 +95,14 @@ app.whenReady().then(async () => {
     const video = previews.find(item => item.kind === 'video')!
     const pdf = previews.find(item => item.kind === 'pdf')!
     const renderer = await win.webContents.executeJavaScript(`(async () => {
-      const previews=${JSON.stringify(previews)};const results=[];
+      const previews=${JSON.stringify(previews)};const results=[];const verifyPlayback=${verifyMediaPlayback.toString()};
       for(const preview of previews.filter(item=>item.kind!=='pdf')) {
         const node=document.createElement(preview.kind==='image'?'img':preview.kind);node.style.cssText='width:320px;max-height:180px;margin:8px';node.muted=true;node.controls=true;node.preload='metadata';document.querySelector('main').append(node);
-        const loaded=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(preview.kind+' load timeout')),12000);node.addEventListener(preview.kind==='image'?'load':'loadedmetadata',()=>{clearTimeout(timer);resolve(true)},{once:true});node.onerror=()=>{clearTimeout(timer);reject(new Error(preview.kind+' decode failure '+node.error?.code))}});
+        const loaded=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(preview.fileName+' ('+preview.kind+') load timeout')),12000);node.addEventListener(preview.kind==='image'?'load':'loadedmetadata',()=>{clearTimeout(timer);resolve(true)},{once:true});node.onerror=()=>{clearTimeout(timer);reject(new Error(preview.fileName+' ('+preview.kind+') decode failure '+node.error?.code+': '+node.error?.message))}});
         node.src=preview.assetUrl;await loaded;
-        if(preview.kind!=='image') {await node.play();await new Promise(resolve=>setTimeout(resolve,250));if(node.currentTime<=0)throw new Error(preview.kind+' did not advance');node.pause();node.playbackRate=1.5;
-          const seeked=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('seek timeout')),5000);node.addEventListener('seeked',()=>{clearTimeout(timer);resolve(true)},{once:true})});node.currentTime=0.7;await seeked;}
-        results.push({kind:preview.kind,fileName:preview.fileName,width:node.videoWidth||node.naturalWidth||null,currentTime:node.currentTime||null,playbackRate:node.playbackRate||null});
+        if(preview.kind!=='image') {await verifyPlayback(node,preview.fileName);node.pause();node.playbackRate=1.5;
+          const seeked=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(preview.fileName+' seek timeout')),5000);node.addEventListener('seeked',()=>{clearTimeout(timer);resolve(true)},{once:true})});node.currentTime=0.7;await seeked;}
+        results.push({kind:preview.kind,fileName:preview.fileName,width:node.videoWidth||node.naturalWidth||null,currentTime:node.currentTime||null,playbackRate:node.playbackRate||null,decodedFrames:node.getVideoPlaybackQuality?.().totalVideoFrames??null});
         if(preview.fileName==='h264.mp4')node.remove();
       }
       const object=document.createElement('object');object.type='application/pdf';object.data=${JSON.stringify(pdf.assetUrl)};object.style.cssText='display:block;width:100%;height:470px';document.body.append(object);return results;
@@ -160,11 +157,11 @@ app.whenReady().then(async () => {
       const recoveredResponse = await net.fetch(recovered.assetUrl!, { headers: { Range: 'bytes=10-19' } })
       if (recoveredResponse.status !== 206 || !Buffer.from(await recoveredResponse.arrayBuffer()).equals(assets.get('audio.wav')!.subarray(10, 20))) throw new Error('Recovered byte range did not match source')
       const playback = await win.webContents.executeJavaScript(`(async () => {
+        const verifyPlayback=${verifyMediaPlayback.toString()};
         const node=document.createElement('audio');node.muted=true;node.preload='metadata';document.body.append(node);
         try {
           const loaded=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Recovery metadata timeout')),5000);node.onloadedmetadata=()=>{clearTimeout(timer);resolve(true)};node.onerror=()=>{clearTimeout(timer);reject(new Error('Recovery media error'))}});
-          node.src=${JSON.stringify(recovered.assetUrl)};await loaded;await node.play();await new Promise(resolve=>setTimeout(resolve,250));
-          if(node.currentTime<=0)throw new Error('Recovered audio did not advance');node.pause();
+          node.src=${JSON.stringify(recovered.assetUrl)};await loaded;await verifyPlayback(node,${JSON.stringify(fileName)});node.pause();
           const seeked=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Recovery seek timeout')),5000);node.onseeked=()=>{clearTimeout(timer);resolve(true)}});node.currentTime=0.7;await seeked;
           return {currentTime:node.currentTime, playable:true, seeked:true};
         } finally {node.pause();node.removeAttribute('src');node.load();node.remove()}
@@ -175,9 +172,9 @@ app.whenReady().then(async () => {
     }
     if (requests.some(request => !request.authenticated)) throw new Error('Authentication header was lost')
     writeFileSync(join(output, 'report.json'), JSON.stringify({ electron: process.versions.electron, scope: 'Isolated local synthetic authenticated server; no real cloud account or private files accessed',
-      h264Recorded: Boolean(media.mp4), renderer, failures,
+      fixtureSource: 'checked-in synthetic VP8/WebM and H.264/MP4', fixtureManifest: manifest, renderer, failures,
       range: { status: range.status, exactBytes: true }, revokedStatus: gone.status, pdfState, frames, requests }, null, 2))
   } finally {
     service.cleanupAll(); win.destroy(); server.closeAllConnections(); server.close(); app.quit()
   }
-}).catch(error => { writeFileSync(join(output, 'error.txt'), String(error)); console.error(error); app.exit(1) })
+}).catch(error => { writeFileSync(join(output, 'error.txt'), error instanceof Error ? error.stack || error.message : String(error)); console.error(error); app.exit(1) })

@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { DriveAdapter } from '../adapters/base'
 import type { DriveAccount, FileItem, Platform, TaskStatus } from '../shared/types'
 import { extractSourceHash } from '../shared/cloud-transfer'
+import { transferPlanLocationError } from '../shared/transfer-plan'
 import type { TransferContentHash, TransferPlan, TransferPlanInput, TransferPlanLocation, TransferPlanObject, TransferPlanResult, TransferPlansApi, TransferPreview, TransferPreviewItem, TransferRun } from '../shared/transfer-plan'
 import { TransferPlanStore, type StoredTransferPreview, type TransferSnapshot, type TransferTreeEntry } from './transfer-plan-store'
 
@@ -268,7 +269,8 @@ export class TransferPlanService implements TransferPlansApi {
       const exclude = [...new Set(value.exclude.map(rule => text(rule, '排除规则', 512).trim()))]
       if (exclude.some(rule => rule.startsWith('/') || rule.includes('\\') || rule.split('/').some(part => part === '.' || part === '..'))) throw new TransferPlanError('排除规则必须是安全相对路径')
       if (!policies.includes(value.conflictPolicy as string)) throw new TransferPlanError('冲突策略不正确')
-      if (source.accountId === target.accountId && source.rootId === target.rootId) throw new TransferPlanError('源目录与目标目录不能相同', 'OVERLAPPING_DIRECTORIES')
+      const overlap = transferPlanLocationError(source, target)
+      if (overlap) throw new TransferPlanError(overlap, 'OVERLAPPING_DIRECTORIES')
       const saved = this.store.savePlan({ ...(value.id !== undefined ? { id: text(value.id, '计划标识', 256), expectedVersion: integer(value.expectedVersion, 0, Number.MAX_SAFE_INTEGER) } : {}),
         name: text(value.name, '计划名称', 200).trim(), source, target, exclude, conflictPolicy: value.conflictPolicy as TransferPlanInput['conflictPolicy'] })
       return { plan: saved }
@@ -321,15 +323,38 @@ export class TransferPlanService implements TransferPlansApi {
     if (plan.version !== document.preview.planVersion || plan.latestPreviewId !== document.preview.id || !document.preview.executable) throw new TransferPlanError(MESSAGES.STALE_PREVIEW, 'STALE_PREVIEW')
     const fresh = await this.scan(plan, signal)
     if (fresh.failures.length || hash(sorted(fresh.source)) !== hash(sorted(document.snapshot.source))) throw new TransferPlanError(MESSAGES.STALE_PREVIEW, 'STALE_PREVIEW')
-    let expectedEntries = [...document.snapshot.target]
+    const expectedByPath = new Map<string, TransferTreeEntry[]>()
+    for (const entry of document.snapshot.target) {
+      const entries = expectedByPath.get(entry.relativePath) ?? []
+      entries.push(entry)
+      expectedByPath.set(entry.relativePath, entries)
+    }
+    const preservedPaths = new Set<string>()
+    const itemsById = new Map(document.items.map(item => [item.id, item]))
     if (run) for (const result of this.store.results(run.id)) if (result.status === 'success' && result.object) {
-      expectedEntries = expectedEntries.filter(entry => entry.relativePath !== result.outputPath)
-      expectedEntries.push({ relativePath: result.outputPath, object: result.object })
+      if (preservedPaths.has(result.outputPath)) throw new TransferPlanError(MESSAGES.STALE_PREVIEW, 'STALE_PREVIEW')
+      expectedByPath.set(result.outputPath, [{ relativePath: result.outputPath, object: result.object }])
+      if (result.preserved) {
+        // Only recognize a backup that this run recorded after confirming its identity.
+        // Never ignore arbitrary similarly named files or changes to the saved backup.
+        const item = itemsById.get(result.itemId)
+        const backup = result.preserved, name = backup.object.name
+        const parentPath = path.posix.dirname(result.outputPath)
+        const expectedPath = path.posix.join(parentPath === '.' ? '' : parentPath, name)
+        if (!item || item.outputPath !== result.outputPath || item.action !== 'overwrite' || !item.target || item.source.isDir || backup.object.isDir
+          || !name.startsWith('.panlite-preserved-') || name.includes('/') || name.includes('\\')
+          || backup.relativePath !== expectedPath || backup.object.parentId !== result.object.parentId
+          || backup.object.size !== item.target.size || expectedByPath.has(backup.relativePath)) {
+          throw new TransferPlanError(MESSAGES.STALE_PREVIEW, 'STALE_PREVIEW')
+        }
+        expectedByPath.set(backup.relativePath, [backup])
+        preservedPaths.add(backup.relativePath)
+      }
     }
     // Directory modification times can legitimately change when our recorded
     // child writes succeed; retain IDs/names/types while comparing file evidence.
     const normalize = (entries: TransferTreeEntry[]): TransferTreeEntry[] => sorted(entries.map(entry => ({ ...entry, object: entry.object.isDir ? { ...entry.object, updatedAt: 0 } : entry.object })))
-    if (hash(normalize(fresh.target)) !== hash(normalize(expectedEntries))) throw new TransferPlanError(MESSAGES.STALE_PREVIEW, 'STALE_PREVIEW')
+    if (hash(normalize(fresh.target)) !== hash(normalize([...expectedByPath.values()].flat()))) throw new TransferPlanError(MESSAGES.STALE_PREVIEW, 'STALE_PREVIEW')
     return fresh
   }
   executePlan(input: Parameters<TransferPlansApi['executePlan']>[0]): ReturnType<TransferPlansApi['executePlan']> {

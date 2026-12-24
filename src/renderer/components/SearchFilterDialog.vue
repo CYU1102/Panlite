@@ -65,25 +65,18 @@
 </template>
 
 <script setup lang="ts">
+import type { FileSearchFilters } from '@shared/file-search'
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 
-export interface SearchFilterOptions {
-  fileTypes?: string[]
-  minSize?: number
-  maxSize?: number
-  dateFrom?: number
-  dateTo?: number
-}
-
 const props = defineProps<{
   modelValue: boolean
-  filters: SearchFilterOptions
+  filters: FileSearchFilters
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  apply: [filters: SearchFilterOptions]
+  apply: [filters: FileSearchFilters]
 }>()
 
 const selectedTypes = ref<string[]>(props.filters.fileTypes || [])
@@ -110,7 +103,7 @@ function onApply() {
     ElMessage.warning('最小文件大小不能大于最大文件大小')
     return
   }
-  const filters: SearchFilterOptions = {}
+  const filters: FileSearchFilters = {}
 
   if (selectedTypes.value.length > 0) {
     filters.fileTypes = selectedTypes.value
@@ -153,11 +146,11 @@ function onClose() {
 }
 
 .size-sep {
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .size-unit {
-  color: #909399;
+  color: var(--pl-text-muted);
   font-size: 13px;
 }
 

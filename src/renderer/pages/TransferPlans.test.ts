@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { TransferPlan, TransferPreview, TransferPreviewItem, TransferRun } from '@shared/transfer-plan'
 
@@ -37,7 +38,7 @@ beforeEach(() => {
   electron.listFiles.mockResolvedValue({ success: true, files: [], hasMore: false, parentId: '0' })
 })
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals() })
-async function render() { wrapper = mount(TransferPlans); await flushPromises(); return wrapper }
+async function render() { wrapper = mount(TransferPlans, { global: { plugins: [createPinia()] } }); await flushPromises(); return wrapper }
 function button(view: VueWrapper, text: string) { const match = view.findAll('button').find(control => control.text() === text); if (!match) throw new Error(`Button not found: ${text}`); return match }
 
 it('preserves edited configuration on a version conflict and sends the expected saved version', async () => {
@@ -50,7 +51,7 @@ it('preserves edited configuration on a version conflict and sends the expected 
   expect(api.savePlan).toHaveBeenCalledWith({ id: 'plan-a', expectedVersion: 2, name: '更新项目归档', source, target, exclude: ['*.tmp', '**/缓存/**'], conflictPolicy: 'overwrite' })
   expect(view.text()).toContain('计划配置已更新')
   expect(view.get('input[aria-label="计划名称"]').element).toHaveProperty('value', '更新项目归档')
-  expect(button(view, '重新预演').attributes('disabled')).toBeDefined()
+  expect(button(view, '重新对比').attributes('disabled')).toBeDefined()
 })
 
 it('selects real source and target directories while creating a saved plan', async () => {
@@ -70,6 +71,61 @@ it('selects real source and target directories while creating a saved plan', asy
   expect(electron.listFiles).toHaveBeenCalledWith('source-account', 'chosen-source', false)
 })
 
+it('rejects a selected ancestor on the same account and accepts matching directory IDs across accounts', async () => {
+  api.listPlans.mockResolvedValue({ success: true, plans: [] })
+  electron.listFiles.mockImplementation(async (_accountId: string, parentId: string) => ({
+    success: true, parentId, hasMore: false,
+    files: parentId === '0' ? [{ id: 'parent', name: '项目', isDir: true }] :
+      parentId === 'parent' ? [{ id: 'child', name: '子目录', isDir: true }] : [],
+  }))
+  const view = await render()
+  const account = () => view.get('select[aria-label="目录账号"]')
+  const enter = async () => { await view.get('button.folder').trigger('click'); await flushPromises() }
+  await view.get('input[aria-label="计划名称"]').setValue('重叠校验')
+  await button(view, '选择源目录').trigger('click')
+  await account().setValue('source-account'); await flushPromises()
+  await enter(); await enter()
+  await button(view, '选择当前目录').trigger('click')
+  await button(view, '选择目标目录').trigger('click')
+  await account().setValue('source-account'); await flushPromises()
+  await enter()
+  await button(view, '选择当前目录').trigger('click')
+
+  expect(view.text()).toContain('同一账号的源目录与目标目录不能互相包含')
+  expect(button(view, '保存计划').attributes('disabled')).toBeDefined()
+  await view.get('form.plan-form').trigger('submit')
+  expect(api.savePlan).not.toHaveBeenCalled()
+
+  await button(view, '更改目标目录').trigger('click'); await flushPromises()
+  expect(account().element).toHaveProperty('value', 'source-account')
+  await account().setValue('target-account'); await flushPromises()
+  await enter(); await enter()
+  await button(view, '选择当前目录').trigger('click')
+  await view.get('form.plan-form').trigger('submit'); await flushPromises()
+  expect(api.savePlan).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    source: { accountId: 'source-account', rootId: 'child', rootPath: '/项目/子目录' },
+    target: { accountId: 'target-account', rootId: 'child', rootPath: '/项目/子目录' },
+  }))
+})
+
+it('blocks saving, previewing and executing for a saved plan with an expired account', async () => {
+  electron.listAccounts.mockResolvedValueOnce({ success: true, accounts: [
+    { id: source.accountId, nickname: '工作盘', platform: 'quark', status: 'active' },
+    { id: target.accountId, nickname: '归档盘', platform: 'webdav', status: 'expired' },
+  ] })
+  api.getPreview.mockResolvedValueOnce({ success: true, preview: preview('plan-a', true), items: [item()], total: 1, page: 1, pageSize: 50 })
+  const view = await render()
+  expect(view.text()).toContain('目标账号不可用')
+  expect(button(view, '重新对比').attributes('disabled')).toBeDefined()
+  expect(button(view, '开始迁移').attributes('disabled')).toBeDefined()
+  await view.get('input[aria-label="计划名称"]').setValue('更新名称')
+  await view.get('form.plan-form').trigger('submit')
+  expect(api.savePlan).not.toHaveBeenCalled()
+  await button(view, '更改目标目录').trigger('click')
+  expect(view.get(`option[value="${target.accountId}"]`).attributes('disabled')).toBeDefined()
+  expect(button(view, '选择当前目录').attributes('disabled')).toBeDefined()
+})
+
 it('ignores preview responses belonging to a previously selected plan', async () => {
   const view = await render()
   const late = deferred<unknown>()
@@ -86,8 +142,8 @@ it('ignores preview responses belonging to a previously selected plan', async ()
 it('does not call equal name and size identical and saves a concrete per-file decision', async () => {
   const view = await render()
   expect(view.get('.preview-table').text()).toContain('同名同大小但缺少可靠内容证据')
-  expect(view.get('.preview-table').text()).toContain('待核对')
-  expect(button(view, '执行此预演').attributes('disabled')).toBeDefined()
+  expect(view.get('.preview-table').text()).toContain('待确认')
+  expect(button(view, '开始迁移').attributes('disabled')).toBeDefined()
   await view.get('select[aria-label="处理报告.pdf"]').setValue('skip')
   await button(view, '保存此项处理').trigger('click'); await flushPromises()
   expect(api.resolvePreview).toHaveBeenCalledWith({ previewId: 'preview-plan-a', decisions: [{ itemId: 'item-review', action: 'skip' }] })
@@ -127,7 +183,7 @@ it('handles a whole category by reading pages first and then submitting bounded 
   const view = await render()
   await view.get('select[aria-label="预演分类"]').setValue('review'); await flushPromises()
   api.getPreview.mockImplementation(input => Promise.resolve({ success: true, preview: preview(), items: input.pageSize === 100 ? Array.from({ length: input.page === 1 ? 100 : 1 }, (_, index) => item(`item-${(input.page - 1) * 100 + index}`, `文件-${index}.pdf`)) : [item()], total: 101, page: input.page || 1, pageSize: input.pageSize || 50 }))
-  await button(view, '处理此分类全部待核对项').trigger('click')
+  await button(view, '批量处理此分类全部待确认项').trigger('click')
   expect(api.resolvePreview).not.toHaveBeenCalled()
   await button(view, '确认处理此分类').trigger('click'); await flushPromises()
   expect(api.resolvePreview).toHaveBeenCalledTimes(2)
@@ -139,26 +195,26 @@ it('handles a whole category by reading pages first and then submitting bounded 
 it('requires execution confirmation for the exact preview and guides stale previews to be regenerated', async () => {
   api.getPreview.mockResolvedValue({ success: true, preview: preview('plan-a', true), items: [{ ...item(), requiresDecision: false, action: 'skip' }], total: 1, page: 1, pageSize: 50 })
   const view = await render()
-  await button(view, '执行此预演').trigger('click')
+  await button(view, '开始迁移').trigger('click')
   expect(api.executePlan).not.toHaveBeenCalled()
   expect(view.get('.execution-confirmation').text()).toContain('preview-plan-a')
   api.executePlan.mockResolvedValueOnce({ success: false, code: 'STALE_PREVIEW', error: '源文件发生变化' })
-  await button(view, '确认执行此版本').trigger('click'); await flushPromises()
+  await button(view, '确认开始迁移').trigger('click'); await flushPromises()
   expect(api.executePlan).toHaveBeenCalledExactlyOnceWith({ planId: 'plan-a', previewId: 'preview-plan-a' })
-  expect(view.text()).toContain('此预演需要重新生成')
+  expect(view.text()).toContain('差异清单已过期，请重新对比')
   expect(view.text()).toContain('源文件发生变化')
-  expect(button(view, '执行此预演').attributes('disabled')).toBeDefined()
-  await button(view, '重新读取目录并预演').trigger('click'); await flushPromises()
+  expect(button(view, '开始迁移').attributes('disabled')).toBeDefined()
+  await button(view, '重新对比差异').trigger('click'); await flushPromises()
   expect(api.previewPlan).toHaveBeenCalledExactlyOnceWith('plan-a')
 })
 
 it('blocks execution of incomplete ranges and marks estimates as partial', async () => {
   api.getPreview.mockResolvedValue({ success: true, preview: { ...preview('plan-a', true), complete: false, failures: [{ side: 'target', path: '/归档/限制目录', reason: '无读取权限' }] }, items: [item()], total: 1, page: 1, pageSize: 50 })
   const view = await render()
-  expect(view.text()).toContain('范围未完整读取')
+  expect(view.text()).toContain('部分目录读取失败')
   expect(view.text()).toContain('以上仅为已列出项目的估算')
   expect(view.text()).toContain('无读取权限')
-  expect(button(view, '执行此预演').attributes('disabled')).toBeDefined()
+  expect(button(view, '开始迁移').attributes('disabled')).toBeDefined()
 })
 
 it('locks configuration and deletion while a linked execution is paused', async () => {
@@ -166,7 +222,7 @@ it('locks configuration and deletion while a linked execution is paused', async 
   const view = await render()
   expect(view.get('input[aria-label="计划名称"]').attributes('disabled')).toBeDefined()
   expect(button(view, '删除计划').attributes('disabled')).toBeDefined()
-  expect(button(view, '重新预演').attributes('disabled')).toBeDefined()
+  expect(button(view, '重新对比').attributes('disabled')).toBeDefined()
   await view.findAll('.tab').find(control => control.text().startsWith('执行记录'))!.trigger('click'); await flushPromises()
   await button(view, '查看任务 / 暂停恢复').trigger('click')
   expect(navigation.push).toHaveBeenCalledWith({ path: '/tasks', query: { taskId: 'task-a', from: 'transfer-plans' } })
@@ -218,8 +274,8 @@ it('loads the linked run and its report after the selected preview is submitted'
   api.getPreview.mockResolvedValue({ success: true, preview: preview('plan-a', true), items: [{ ...item(), requiresDecision: false, action: 'skip' }], total: 1, page: 1, pageSize: 50 })
   const view = await render()
   api.listRuns.mockResolvedValue({ success: true, runs: [run()] })
-  await button(view, '执行此预演').trigger('click')
-  await button(view, '确认执行此版本').trigger('click'); await flushPromises()
+  await button(view, '开始迁移').trigger('click')
+  await button(view, '确认开始迁移').trigger('click'); await flushPromises()
   expect(api.executePlan).toHaveBeenCalledExactlyOnceWith({ planId: 'plan-a', previewId: 'preview-plan-a' })
   expect(api.getReport).toHaveBeenCalledExactlyOnceWith({ runId: 'run-a', page: 1, pageSize: 50 })
   expect(view.get('.report-table').text()).toContain('报告.pdf')
@@ -262,7 +318,7 @@ it('lets the user explicitly discard a conflicting draft and read the latest con
   api.listPlans.mockResolvedValueOnce({ success: true, plans: [{ ...plan(), version: 3, name: '最新配置' }] })
   await button(view, '放弃草稿并读取最新配置').trigger('click'); await flushPromises()
   expect(view.get('input[aria-label="计划名称"]').element).toHaveProperty('value', '最新配置')
-  expect(view.text()).toContain('配置 v3')
+  expect(view.text()).toContain('版本 v3')
   expect(view.text()).not.toContain('计划已被更新，请刷新后重试')
 })
 

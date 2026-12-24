@@ -118,10 +118,12 @@ export class AutomationRuleService implements AutomationRulesApi {
     this.dispatch(run); return { run }
   }) }
   listRuns(input: { ruleId: string; page?: number; pageSize?: number }): ReturnType<AutomationRulesApi['listRuns']> { return this.result(() => {
-    const raw = object(input); this.rule(text(raw.ruleId)); this.reconcile()
+    const raw = object(input), ruleId = text(raw.ruleId)
+    this.reconcile()
+    const rule = this.rule(ruleId)
     const page = integer(raw.page ?? 1, 1, 1_000_000), pageSize = integer(raw.pageSize ?? 50, 1, 200)
-    const runs = this.store.runs(input.ruleId)
-    return { runs: runs.slice((page - 1) * pageSize, page * pageSize), total: runs.length, page, pageSize }
+    const runs = this.store.runs(ruleId, pageSize, (page - 1) * pageSize)
+    return { runs, total: this.store.countRuns(ruleId), page, pageSize, rule }
   }) }
   private finish(run: AutomationRun, status: 'success' | 'failed' | 'attention', summary: string): void {
     this.store.db.transaction(() => {

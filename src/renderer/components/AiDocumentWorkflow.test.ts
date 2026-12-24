@@ -3,7 +3,7 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AiDocument } from '@shared/ai-types'
 import type { AiWorkflowResponse, AiWorkflowRun, AiWorkflowTemplate } from '@shared/ai-workflow'
-const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), start: vi.fn(), resume: vi.fn(), cancel: vi.fn(), export: vi.fn(), templates: vi.fn(), saveTemplate: vi.fn(), deleteTemplate: vi.fn() }))
+const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), start: vi.fn(), resume: vi.fn(), cancel: vi.fn(), remove: vi.fn(), export: vi.fn(), templates: vi.fn(), saveTemplate: vi.fn(), deleteTemplate: vi.fn() }))
 vi.mock('../api/ai-workflow', () => ({ aiWorkflowApi: api }))
 import AiDocumentWorkflow from './AiDocumentWorkflow.vue'
 
@@ -27,6 +27,7 @@ beforeEach(() => {
   api.start.mockResolvedValue(success(run('new', 'running')))
   api.resume.mockResolvedValue(success(run('old', 'running')))
   api.cancel.mockResolvedValue(success(run('old', 'cancelled')))
+  api.remove.mockResolvedValue(success(null))
   api.export.mockResolvedValue({ success: true, filePath: 'C:/report.json' })
   api.deleteTemplate.mockResolvedValue(success(null))
 })
@@ -138,6 +139,14 @@ describe('full document workflow controls', () => {
     expect(view.get('[aria-label="编辑提取模板"]').text()).toContain('新草稿')
   })
 
+  it('warns explicitly without silently discarding documents when switching to compare mode with more than two selected', async () => {
+    const view = await render()
+    for (const id of ['a', 'b', 'c']) await view.get(`input[value="${id}"]`).setValue(true)
+    await view.get('[aria-label="全文处理方式"]').setValue('compare')
+    expect(view.text()).toContain('当前已选 3 份，对比模式仅支持 2 份文档')
+    expect(button('开始完整处理').attributes('disabled')).toBeDefined()
+  })
+
   it('stops polling after unmount and does not start model work from viewing records', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     api.list.mockResolvedValue(success([run('old', 'running')]))
@@ -146,5 +155,20 @@ describe('full document workflow controls', () => {
     wrapper!.unmount(); wrapper = undefined
     await vi.advanceTimersByTimeAsync(10000)
     expect(api.get).toHaveBeenCalledTimes(1); expect(api.start).not.toHaveBeenCalled(); expect(api.resume).not.toHaveBeenCalled()
+  })
+
+  it('creates a preset template in one click and deletes finished workflow runs', async () => {
+    api.list.mockResolvedValue(success([run('done', 'completed')]))
+    api.get.mockResolvedValue(success(run('done', 'completed')))
+    api.saveTemplate.mockResolvedValue(success({ id: 'preset-paper', name: '论文核心信息', fields: [{ key: 'title', label: '论文题目', type: 'text' }], updatedAt: 1 }))
+    const view = await render()
+    await view.get('[aria-label="全文处理方式"]').setValue('extract')
+    await button('论文核心信息').trigger('click'); await flushPromises()
+    expect(api.saveTemplate).toHaveBeenCalledWith(expect.objectContaining({ name: '论文核心信息' }))
+    expect((view.get('[aria-label="提取模板"]').element as HTMLSelectElement).value).toBe('preset-paper')
+
+    await button('删除记录').trigger('click'); await flushPromises()
+    expect(api.remove).toHaveBeenCalledWith('done')
+    expect(view.text()).toContain('处理记录已删除')
   })
 })

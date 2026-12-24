@@ -15,8 +15,8 @@ export function getTransferRuntimeSettings(): TransferRuntimeSettings {
     return Math.min(max, Math.max(min, Math.round(parsed)))
   }
   return {
-    parallelChunks: readNumber('transferParallelChunks', 4, 1, 8),
-    parallelFiles: readNumber('transferParallelFiles', 2, 1, 4),
+    parallelChunks: readNumber('transferParallelChunks', 6, 1, 8),
+    parallelFiles: readNumber('transferParallelFiles', 3, 1, 6),
     speedLimitBps: readNumber('transferSpeedLimitMbps', 0, 0, 2048) * 1024 * 1024,
     scheduledWindow: (getSetting('transferScheduledWindow')?.value || '').trim(),
     tempDir: (getSetting('transferTempDir')?.value || '').trim(),

@@ -1,7 +1,7 @@
 import type { SearchResultItem } from '../shared/types'
 import { fetchHtml, stripHtml, decodeHtmlEntities } from './crawler-utils'
 import log from 'electron-log'
-import * as cheerio from 'cheerio'
+import { outerHtml, selectHtml } from './crawler-html'
 
 /**
  * Telegram 频道资源爬虫
@@ -63,16 +63,14 @@ export async function searchTgChannel(channel: TgChannelConfig, keyword: string)
       return []
     }
 
-    // 使用cheerio解析HTML（与xinyue-search的DOM解析一致）
-    const $ = cheerio.load(html)
     const results: SearchResultItem[] = []
     const maxCount = channel.maxCount || 20
 
     // 与xinyue-search完全一致：查找 div.tgme_widget_message_text
-    $('div.tgme_widget_message_text').each((_, element) => {
-      if (results.length >= maxCount) return false // break
+    for (const element of selectHtml(html, 'div.tgme_widget_message_text')) {
+      if (results.length >= maxCount) break
 
-      const htmlContent = $.html(element)
+      const htmlContent = outerHtml(element)
 
       // 提取标题（与xinyue-search完全一致）
       let title = ''
@@ -127,8 +125,7 @@ export async function searchTgChannel(channel: TgChannelConfig, keyword: string)
         })
       }
 
-      return true // continue
-    })
+    }
 
     log.info(`[TG Crawler] Found ${results.length} results in channel "${channel.channel}"`)
     return results

@@ -166,13 +166,13 @@ async function onConfirm() {
 }
 
 .platform-badge.quark {
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--pl-primary-soft);
+  color: var(--pl-primary);
 }
 
 .platform-badge.baidu {
-  background: #fef2f2;
-  color: #ef4444;
+  background: var(--pl-danger-soft);
+  color: var(--pl-danger);
 }
 
 .file-list {

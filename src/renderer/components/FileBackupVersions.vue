@@ -30,7 +30,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { formatFileSize } from '@shared/utils'
 import type { FileBackupEntry, FileBackupJob, FileBackupResult, FileBackupSnapshot, FileRestorePreview, FileRestorePreviewItem } from '@shared/file-backup'
@@ -39,7 +39,7 @@ import { electronApi } from '../api/ipc'
 import BackupPager from './BackupPager.vue'
 import BackupFileTable from './BackupFileTable.vue'
 
-const props = defineProps<{ planId: string; busy: boolean; refreshKey: number; requestedSnapshotId?: string; selectedSnapshots: FileBackupSnapshot[] }>()
+const props = withDefaults(defineProps<{ planId: string; busy: boolean; refreshKey: number; requestedSnapshotId?: string; selectedSnapshots: FileBackupSnapshot[]; active?: boolean }>(), { active: true })
 const emit = defineEmits<{ selection: [snapshots: FileBackupSnapshot[]]; job: [job: FileBackupJob] }>()
 const router = useRouter()
 const SNAPSHOT_STATUS: Record<FileBackupSnapshot['status'], string> = { queued: '等待备份', running: '备份中', ready: '可恢复', failed: '备份失败', uncertain: '结果待核对', damaged: '版本损坏', deleting: '清理中', deleted: '已清理' }
@@ -101,8 +101,11 @@ async function executeRestore() {
 }
 function openTask(id: string) { void router.push({ path: '/tasks', query: { taskId: id, from: 'file-backups' } }) }
 watch([restorePath, overwrite, restoreScope, selectedPaths], invalidateRestore, { flush: 'sync' })
-watch(() => props.refreshKey, () => { void loadSnapshots(); if (selectedSnapshot.value) void loadSnapshot(selectedSnapshot.value.id, detailPage.value) })
-watch(() => props.requestedSnapshotId, value => { if (value) void openSnapshot(value) })
-onMounted(() => { void loadSnapshots(); if (props.requestedSnapshotId) void openSnapshot(props.requestedSnapshotId) })
+watch([() => props.active, () => props.refreshKey, () => props.requestedSnapshotId], ([active, , requested], [, , previousRequest]) => {
+  if (!active) return
+  if (!listLoading.value) void loadSnapshots()
+  if (requested && (requested !== previousRequest || !selectedSnapshot.value && !detailLoading.value)) void openSnapshot(requested)
+  else if (selectedSnapshot.value && !detailLoading.value) void loadSnapshot(selectedSnapshot.value.id, detailPage.value)
+}, { immediate: true })
 onBeforeUnmount(() => { alive = false; listVersion++; detailVersion++; restoreVersion++; selectionVersion++; pathVersion++ })
 </script>

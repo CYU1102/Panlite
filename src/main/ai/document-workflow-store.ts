@@ -139,6 +139,13 @@ export class DocumentWorkflowStore {
   setStatus(id: string, status: AiWorkflowStatus, error?: string): void {
     this.database.prepare('UPDATE ai_workflow_runs SET status = ?, error = ?, updated_at = ? WHERE id = ?').run(status, error || null, Date.now(), id)
   }
+  deleteRun(id: string): boolean {
+    this.row(id)
+    return this.database.transaction(() => {
+      this.database.prepare('DELETE FROM ai_workflow_batches WHERE run_id = ?').run(id)
+      return this.database.prepare('DELETE FROM ai_workflow_runs WHERE id = ?').run(id).changes > 0
+    })()
+  }
   nextBatch(id: string): { id: string; input: WorkflowBatchInput; attempts: number } | undefined {
     const row = this.database.prepare("SELECT * FROM ai_workflow_batches WHERE run_id = ? AND status != 'completed' ORDER BY batch_index LIMIT 1").get(id) as BatchRecord | undefined
     return row ? { id: row.id, input: JSON.parse(row.input) as WorkflowBatchInput, attempts: row.attempts } : undefined

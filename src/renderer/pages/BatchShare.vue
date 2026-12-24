@@ -4,7 +4,7 @@
 
  <!-- Page header -->
 
- <div class="page-header">
+ <div class="page-header pl-page-heading">
 
  <div class="header-info">
 
@@ -446,8 +446,6 @@
 
 import { ref, computed, watch, onMounted } from 'vue'
 
-import { ElMessage } from 'element-plus/es/components/message/index.mjs'
-
 import {
 
   Share2, FolderOpen, File, ChevronRight, ArrowLeft, X,
@@ -455,7 +453,10 @@ import {
 } from 'lucide-vue-next'
 
 import { electronApi } from '../api/ipc'
+import { plainIpcData } from '../api/plain-ipc-data'
 
+import { useBatchSubmission } from '../composables/useBatchSubmission'
+import { useDirectoryBrowser } from '../composables/useDirectoryBrowser'
 import { useAccountStore } from '../stores/account'
 
 import type { FileItem } from '@shared/types'
@@ -471,7 +472,7 @@ const platform = ref<'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'>('quark'
 
 const selectedAccountId = ref('')
 
-const submitting = ref(false)
+const { submitting, submit } = useBatchSubmission('分享')
 
 const shareMode = ref<'combined' | 'separate'>('combined')
 
@@ -504,20 +505,6 @@ const needsCookieHint = computed(() => {
 
 
 
-watch(platform, () => {
-
-  selectedAccountId.value = ''
-
-  files.value = []
-
-  navStack.value = [{ id: '0', name: 'root' }]
-
-  selectedFiles.value = []
-
-})
-
-
-
 watch(filteredAccounts, (accs) => {
 
   if (!accs.find((a) => a.id === selectedAccountId.value)) {
@@ -530,106 +517,20 @@ watch(filteredAccounts, (accs) => {
 
 
 
-// ---- File browser ----
-
-
-
-interface NavItem { id: string; name: string }
-
-
-
-const navStack = ref<NavItem[]>([{ id: '0', name: 'root' }])
-
-const files = ref<FileItem[]>([])
-
-const loadingFiles = ref(false)
-
-
-
-let loadFilesVersion = 0
-async function loadFiles(parentId: string): Promise<void> {
-  const version = ++loadFilesVersion
-  const accountId = selectedAccountId.value
-  if (!accountId) return
-  loadingFiles.value = true
-  files.value = []
-  try {
-    const result = await electronApi.listFiles(accountId, parentId)
-    if (version !== loadFilesVersion || accountId !== selectedAccountId.value) return
-    if (!result.success) throw new Error(result.error || '加载目录失败')
-    files.value = [...result.files].sort((left: FileItem, right: FileItem) =>
-      Number(right.isDir) - Number(left.isDir) || left.name.localeCompare(right.name))
-  } catch (error) {
-    if (version !== loadFilesVersion || accountId !== selectedAccountId.value) return
-    files.value = []
-    ElMessage.error('加载目录失败: ' + String(error))
-  } finally {
-    if (version === loadFilesVersion) loadingFiles.value = false
-  }
-}
-
-function onEnterDir(file: FileItem) {
-
-  navStack.value.push({ id: file.id, name: file.name })
-
-  loadFiles(file.id)
-
-}
-
-
-
-function onBreadcrumbClick(index: number) {
-
-  if (index === navStack.value.length - 1) return
-
-  navStack.value.splice(index + 1)
-
-  loadFiles(navStack.value[navStack.value.length - 1].id)
-
-}
-
-
-
-function onGoBack() {
-
-  if (navStack.value.length > 1) {
-
-    navStack.value.pop()
-
-    loadFiles(navStack.value[navStack.value.length - 1].id)
-
-  }
-
-}
-
-
-
-watch(selectedAccountId, (id) => {
-  selectedFiles.value = []
-  loadFilesVersion++
-  loadingFiles.value = false
-
-  if (id) {
-
-    navStack.value = [{ id: '0', name: 'root' }]
-
-    loadFiles('0')
-
-  } else {
-
-    files.value = []
-
-  }
-
+const {
+  navStack, entries: files, loading: loadingFiles,
+  enterDirectory: onEnterDir, goToBreadcrumb: onBreadcrumbClick, goBack: onGoBack,
+} = useDirectoryBrowser(selectedAccountId, {
+  selectEntries: files => [...files].sort((left, right) =>
+    Number(right.isDir) - Number(left.isDir) || left.name.localeCompare(right.name)),
 })
-
-
 
 // ---- File selection ----
 
 
 
 const selectedFiles = ref<FileItem[]>([])
+watch(selectedAccountId, () => { selectedFiles.value = [] })
 
 
 
@@ -675,145 +576,25 @@ function clearSelection() {
 
 
 
-// ---- Submit ----
-
-
-
 async function onSubmit() {
-  if (submitting.value) return
-
-  if (!selectedAccountId.value) return
-
-  if (selectedFiles.value.length === 0) return
-
-
-
   const accountId = selectedAccountId.value
-  const filesToShare = [...selectedFiles.value]
-  submitting.value = true
+  const selection = [...selectedFiles.value]
+  if (!accountId || !selection.length) return
 
-  try {
+  const batches = shareMode.value === 'combined' ? [selection] : selection.map(file => [file])
+  const options = { expireDays: expireDays.value, password: password.value.trim() || undefined }
+  const queued = await submit(() => batches, files => {
+    const items = files.map(file => ({ fileId: file.id, name: file.name, isDir: file.isDir, raw: file.raw }))
+    return electronApi.batchShare(accountId, plainIpcData(items), options)
+  })
 
-    const options: { expireDays?: number; password?: string } = {
-
-      expireDays: expireDays.value,
-
-    }
-
-    if (password.value.trim()) {
-
-      options.password = password.value.trim()
-
-    }
-
-
-
-    if (shareMode.value === 'combined') {
-
-      // One share link for all files
-      // 使用 JSON 序列化去除 Vue 响应式包装，避免 IPC 克隆失败
-      const items = JSON.parse(JSON.stringify(filesToShare.map((f) => ({
-
-        fileId: f.id,
-
-        name: f.name,
-
-        isDir: f.isDir,
-
-        raw: f.raw,
-
-      }))))
-
-      const result = await electronApi.batchShare(accountId, items, options)
-
-      if (result.success) {
-
-        ElMessage.success('分享任务已创建，请在任务日志中查看进度')
-
-        if (selectedAccountId.value === accountId) selectedFiles.value = []
-
-      } else {
-
-        ElMessage.error(result.error || '创建分享失败')
-
-      }
-
-    } else {
-
-      // One share link per file
-
-      let successCount = 0
-
-      let failCount = 0
-
-      const failedFiles: FileItem[] = []
-      for (const file of filesToShare) {
-
-        const items = JSON.parse(JSON.stringify([{ fileId: file.id, name: file.name, isDir: file.isDir, raw: file.raw }]))
-
-        const result = await electronApi.batchShare(accountId, items, options)
-
-        if (result.success) {
-
-          successCount++
-
-        } else {
-
-          failCount++
-          failedFiles.push(file)
-
-        }
-
-      }
-
-      if (failCount === 0) {
-
-        ElMessage.success(`已创建 ${successCount} 个分享任务，请在任务日志中查看进度`)
-
-      } else {
-
-        ElMessage.warning(`创建完成：${successCount} 成功，${failCount} 失败`)
-
-      }
-
-      if (selectedAccountId.value === accountId) selectedFiles.value = failedFiles
-
-    }
-
-  } catch (err) {
-
-    ElMessage.error('创建分享失败: ' + String(err))
-
-  } finally {
-
-    submitting.value = false
-
+  if (queued.length && selectedAccountId.value === accountId) {
+    const accepted = new Set(queued.flat().map(file => file.id))
+    selectedFiles.value = selectedFiles.value.filter(file => !accepted.has(file.id))
   }
-
 }
 
-
-
-onMounted(async () => {
-
-  await accountStore.fetchAccounts()
-  if (selectedAccountId.value) await loadFiles('0')
-
-  // Auto-select first account if none selected
-
-  const accs = accountStore.getAccountsByPlatform(platform.value)
-
-  if (accs.length > 0 && !selectedAccountId.value) {
-
-    selectedAccountId.value = accs[0].id
-
-    // Directly load files after setting account
-
-    await loadFiles('0')
-
-  }
-
-})
+onMounted(accountStore.fetchAccounts)
 
 </script>
 
@@ -875,9 +656,9 @@ onMounted(async () => {
 
   border-radius: 10px;
 
-  background: #f0fdf4;
+  background: var(--pl-success-soft);
 
-  color: #22c55e;
+  color: var(--pl-success);
 
   display: flex;
 
@@ -1057,7 +838,7 @@ onMounted(async () => {
 
 }
 
-.crumb:hover { background: var(--pl-border); color: #3b82f6; }
+.crumb:hover { background: var(--pl-border); color: var(--pl-primary); }
 
 .crumb.active { color: var(--pl-text); font-weight: 600; cursor: default; }
 
@@ -1159,7 +940,7 @@ onMounted(async () => {
 
 .file-item:hover { background: var(--pl-surface-subtle); }
 
-.file-item.selected { background: #eff6ff; }
+.file-item.selected { background: var(--pl-primary-soft); }
 
 
 
@@ -1185,7 +966,7 @@ onMounted(async () => {
 
 }
 
-.file-icon.dir { background: #eff6ff; color: #3b82f6; }
+.file-icon.dir { background: var(--pl-primary-soft); color: var(--pl-primary); }
 
 .file-icon.file { background: var(--pl-hover); color: var(--pl-text-secondary); }
 
@@ -1301,7 +1082,7 @@ onMounted(async () => {
 
   font-size: 12px;
 
-  color: #ef4444;
+  color: var(--pl-danger);
 
   background: none;
 
@@ -1315,7 +1096,7 @@ onMounted(async () => {
 
 }
 
-.clear-btn:hover { background: #fef2f2; }
+.clear-btn:hover { background: var(--pl-danger-soft); }
 
 
 
@@ -1375,7 +1156,7 @@ onMounted(async () => {
 
 }
 
-.selected-icon.dir { background: #eff6ff; color: #3b82f6; }
+.selected-icon.dir { background: var(--pl-primary-soft); color: var(--pl-primary); }
 
 .selected-icon.file { background: var(--pl-hover); color: var(--pl-text-secondary); }
 
@@ -1423,7 +1204,7 @@ onMounted(async () => {
 
 }
 
-.selected-remove:hover { background: #fef2f2; color: #ef4444; }
+.selected-remove:hover { background: var(--pl-danger-soft); color: var(--pl-danger); }
 
 
 
@@ -1513,7 +1294,7 @@ onMounted(async () => {
 .crumb:hover { background: var(--pl-primary-soft); color: var(--pl-primary); }
 .crumb.active { color: var(--pl-text); }
 .nav-btn { background: var(--pl-primary-soft); color: var(--pl-primary); border-radius: var(--pl-radius-sm); }
-.nav-btn:hover:not(:disabled) { background: #d8e7ff; color: var(--pl-primary-hover); }
+.nav-btn:hover:not(:disabled) { background: var(--pl-primary-border); color: var(--pl-primary-hover); }
 .file-list, .selected-list { border-color: var(--pl-border); border-radius: var(--pl-radius-control); }
 .file-item { border-bottom-color: var(--pl-surface-subtle); }
 .file-item:hover, .selected-item:hover { background: var(--pl-surface-subtle); }

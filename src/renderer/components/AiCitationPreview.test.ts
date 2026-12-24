@@ -26,6 +26,16 @@ async function render() {
   await flushPromises(); return wrapper
 }
 describe('citation preview UI', () => {
+  it('embeds original media in the source panel and releases the session on unmount', async () => {
+    api.aiCitationPreview.mockResolvedValue(result())
+    wrapper = mount(AiCitationPreview, { props: { modelValue: true, citation, embedded: true } })
+    await flushPromises()
+    expect(wrapper.find('.embedded audio').exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'ElDialog' }).exists()).toBe(false)
+    wrapper.unmount(); wrapper = undefined
+    await flushPromises()
+    expect(api.aiCitationPreviewCleanup).toHaveBeenCalledWith(sessionId)
+  })
   it('seeks only after metadata loads, supports repeated jumps and applies playback rate', async () => {
     api.aiCitationPreview.mockResolvedValue(result())
     const view = await render(), audio = view.get('audio')
@@ -63,7 +73,7 @@ describe('citation preview UI', () => {
     pdfjs.getDocument.mockReturnValue({ promise: Promise.resolve({ numPages: 5, getPage }), destroy })
     const view = await render()
     expect(getPage).toHaveBeenCalledWith(3); expect(view.findAll('.highlight')).toHaveLength(1)
-    expect(view.text()).toContain('已高亮')
+    expect(view.text()).toContain('高亮出原文')
     getTextContent.mockResolvedValue({ items: [] })
     await view.findAll('.toolbar button')[2].trigger('click'); await flushPromises()
     expect(view.findAll('.highlight')).toHaveLength(0); expect(view.text()).toContain('无法精确高亮')

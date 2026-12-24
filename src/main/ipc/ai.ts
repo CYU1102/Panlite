@@ -3,7 +3,7 @@ import path from 'path'
 import fs from 'fs'
 import { IPC_CHANNELS } from '../../shared/constants'
 import { generateId } from '../../shared/utils'
-import { askAiDocuments, deleteAiDocument, importAiFiles, listAiDocuments, listAiTasks, reindexAiDocument, streamAiDocuments, writeAiKnowledgeMarkdown } from '../ai/ai-service'
+import { askAiDocuments, clearAiTaskHistory, deleteAiDocument, deleteAiDocuments, importAiFiles, listAiDocuments, listAiTasks, reindexAiDocument, streamAiDocuments, writeAiKnowledgeMarkdown } from '../ai/ai-service'
 import { getAiProviderConfig, listProviderModels, queryAiProviderBalance, saveAiProviderConfig, testAiProvider, testAiProviderConfig } from '../ai/ai-provider'
 import { importAiCloudFiles } from '../ai/cloud-import'
 import { activateAiProviderProfile, deleteAiProviderProfile, duplicateAiProviderProfile, getAiProviderUsage, listAiProviderProfiles } from '../ai/ai-provider-store'
@@ -11,13 +11,13 @@ import { notifyAiProviderChanged } from '../runtime-services'
 import { getAiLocalToolsConfig, listAiLocalToolStatuses, saveAiLocalToolsConfig } from '../ai/local-ai-tools'
 import { getAiProcessingPolicy, saveAiProcessingPolicy } from '../ai/processing-policy'
 import type { AiAskInput, AiAskStreamEvent, AiConversationCreateInput, AiConversationMessageAppendInput, AiProviderDraftInput, AiProviderSaveInput } from '../../shared/ai-types'
-import { appendAiConversationMessage, createAiConversation, deleteAiConversation, listAiConversationMessages, listAiConversations, renameAiConversation, setAiConversationDocumentIds, searchAiConversations, exportAiConversationMarkdown, truncateAiConversationFromMessage, deleteLastAiConversationAssistant } from '../ai/conversation-service'
+import { appendAiConversationMessage, createAiConversation, deleteAiConversation, listAiConversationMessages, listAiConversations, renameAiConversation, setAiConversationDocumentIds, searchAiConversations, exportAiConversationMarkdown, truncateAiConversationFromMessage, replaceAiConversationAssistant } from '../ai/conversation-service'
 import type { IpcRegistrar } from './types'
 
-const activeAiStreams = new Map<string, { controller: AbortController; senderId: number }>()
+const activeAiStreams = new Map<string, { controller: AbortController; senderId: number; conversationId?: string; cleanup: () => void }>()
 
 export function cleanupAiIpc(): void {
-  for (const stream of activeAiStreams.values()) stream.controller.abort()
+  for (const stream of activeAiStreams.values()) { stream.controller.abort(); stream.cleanup() }
   activeAiStreams.clear()
 }
 
@@ -60,8 +60,13 @@ export function registerAiIpcHandlers(ipcMain: IpcRegistrar): void {
   })
   ipcMain.handle(IPC_CHANNELS.AI_DOCUMENT_LIST, async () => ({ success: true, documents: listAiDocuments() }))
   ipcMain.handle(IPC_CHANNELS.AI_DOCUMENT_DELETE, async (_event, id: string) => ({ success: deleteAiDocument(String(id || '')) }))
+  ipcMain.handle(IPC_CHANNELS.AI_DOCUMENT_DELETE_BATCH, async (_event, ids: string[]) => {
+    const deleted = deleteAiDocuments(Array.isArray(ids) ? ids : [])
+    return { success: deleted > 0, deleted }
+  })
   ipcMain.handle(IPC_CHANNELS.AI_DOCUMENT_REINDEX, async (_event, id: string) => reindexAiDocument(String(id || '')))
   ipcMain.handle(IPC_CHANNELS.AI_TASK_LIST, async () => ({ success: true, tasks: listAiTasks() }))
+  ipcMain.handle(IPC_CHANNELS.AI_TASK_CLEAR_HISTORY, async () => ({ success: true, cleared: clearAiTaskHistory() }))
   ipcMain.handle(IPC_CHANNELS.AI_PROVIDER_GET, async () => {
     try {
       return { success: true, config: getAiProviderConfig() }
@@ -216,12 +221,35 @@ export function registerAiIpcHandlers(ipcMain: IpcRegistrar): void {
     } catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) } }
   })
   ipcMain.handle(IPC_CHANNELS.AI_ASK_STREAM_START, async (event, input: AiAskInput) => {
+    if (input?.conversationId && [...activeAiStreams.values()].some(stream => stream.conversationId === input.conversationId)) {
+      return { success: false, error: '该会话正在生成回答，请先停止或等待完成' }
+    }
     const requestId = generateId()
     const controller = new AbortController()
     const sender = event.sender
-    activeAiStreams.set(requestId, { controller, senderId: sender.id })
+    if (sender.isDestroyed()) return { success: false, error: '窗口已经关闭' }
+    let ownerGone = false
+    const ownerClosed = () => {
+      ownerGone = true
+      controller.abort(new DOMException('生成窗口已经关闭', 'AbortError'))
+    }
+    const ownerNavigated = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
+      if (details.isMainFrame && !details.isSameDocument) ownerClosed()
+    }
+    const cleanup = () => {
+      sender.removeListener('destroyed', ownerClosed)
+      sender.removeListener('render-process-gone', ownerClosed)
+      sender.removeListener('did-start-navigation', ownerNavigated)
+    }
+    sender.once('destroyed', ownerClosed)
+    sender.once('render-process-gone', ownerClosed)
+    sender.on('did-start-navigation', ownerNavigated)
+    activeAiStreams.set(requestId, { controller, senderId: sender.id, conversationId: input?.conversationId, cleanup })
     const send = (payload: Omit<AiAskStreamEvent, 'requestId'>): void => {
-      if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.AI_ASK_STREAM_EVENT, { requestId, ...payload } satisfies AiAskStreamEvent)
+      if (!ownerGone && !sender.isDestroyed()) {
+        try { sender.send(IPC_CHANNELS.AI_ASK_STREAM_EVENT, { requestId, ...payload } satisfies AiAskStreamEvent) }
+        catch { ownerClosed() }
+      }
     }
 
     void (async () => {
@@ -229,15 +257,25 @@ export function registerAiIpcHandlers(ipcMain: IpcRegistrar): void {
         const question = String(input?.question || '').trim()
         if (question.length < 2 || question.length > 2_000) throw new Error('问题长度应为 2 到 2000 个字符')
         let history = input.history || []
+        let replaceMessageId: string | undefined
         if (input.conversationId) {
-          if (input.regenerate) deleteLastAiConversationAssistant(input.conversationId)
           const previous = listAiConversationMessages(input.conversationId)
+          const lastUserIndex = previous.map(message => message.role).lastIndexOf('user')
+          if (input.regenerate) {
+            const last = previous[previous.length - 1]
+            if (last?.role !== 'assistant' || lastUserIndex < 0 || previous[lastUserIndex].content !== question) {
+              throw new Error('会话消息已经变化，请刷新会话后重新生成')
+            }
+            replaceMessageId = last.id
+          }
           const historyMessages = input.regenerate
-            ? previous.slice(0, Math.max(0, previous.map(message => message.role).lastIndexOf('user')))
+            ? previous.slice(0, lastUserIndex)
             : previous
           history = historyMessages.map(message => ({ role: message.role, content: message.content })).slice(-8)
-          setAiConversationDocumentIds(input.conversationId, input.documentIds || [])
-          if (!input.regenerate) appendAiConversationMessage({ conversationId: input.conversationId, role: 'user', content: question })
+          if (!input.regenerate) {
+            setAiConversationDocumentIds(input.conversationId, input.documentIds || [])
+            appendAiConversationMessage({ conversationId: input.conversationId, role: 'user', content: question })
+          }
         }
         send({ type: 'started' })
         const result = await streamAiDocuments({ ...input, question, history }, {
@@ -254,7 +292,8 @@ export function registerAiIpcHandlers(ipcMain: IpcRegistrar): void {
               content: result.answer,
               citations: result.citations,
             }
-            appendAiConversationMessage(message)
+            if (replaceMessageId) replaceAiConversationAssistant({ ...message, messageId: replaceMessageId, documentIds: input.documentIds || [] })
+            else appendAiConversationMessage(message)
           }
           send({ type: 'completed', answer: result.answer, citations: result.citations })
         } else {
@@ -263,6 +302,7 @@ export function registerAiIpcHandlers(ipcMain: IpcRegistrar): void {
       } catch (error) {
         send({ type: controller.signal.aborted ? 'cancelled' : 'error', error: controller.signal.aborted ? '已停止生成' : error instanceof Error ? error.message : String(error) })
       } finally {
+        cleanup()
         activeAiStreams.delete(requestId)
       }
     })()

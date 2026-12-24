@@ -211,7 +211,7 @@ function onClose() {
 .search-tips {
   text-align: center;
   padding: 40px 0;
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .search-tips p {
@@ -244,12 +244,12 @@ function onClose() {
   align-items: center;
   margin-bottom: 12px;
   font-size: 13px;
-  color: #606266;
+  color: var(--pl-text-secondary);
 }
 
 .result-item {
   padding: 12px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--pl-border);
   border-radius: 8px;
   margin-bottom: 12px;
 }
@@ -263,13 +263,13 @@ function onClose() {
 
 .result-source {
   font-size: 12px;
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .result-title {
   font-size: 14px;
   font-weight: 500;
-  color: #303133;
+  color: var(--pl-text);
   margin-bottom: 8px;
 }
 
@@ -288,7 +288,7 @@ function onClose() {
   justify-content: center;
   gap: 8px;
   padding: 40px;
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .is-loading {

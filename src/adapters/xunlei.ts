@@ -1,3 +1,4 @@
+import { LEGACY_XUNLEI_QR_CLIENT, XUNLEI_QR_CLIENT, refreshXunleiQrToken } from '../main/xunlei-qr-login'
 import { writeDownloadResponse } from './download-response'
 import { BrowserWindow, net, session } from 'electron'
 import crypto from 'node:crypto'
@@ -136,7 +137,6 @@ function xunleiRequest<T>(
     if (body) {
       request.setHeader('Content-Type', 'application/json')
       const bodyStr = JSON.stringify(body)
-      request.setHeader('Content-Length', String(Buffer.byteLength(bodyStr)))
       request.write(bodyStr)
     }
 
@@ -167,6 +167,10 @@ function xunleiRequest<T>(
         if (statusCode >= 400 || errResp.error || hasErrorCode) {
           const detail = errResp.error_description || errResp.message || ''
           const status = statusCode >= 400 ? ` (HTTP ${statusCode})` : ''
+          if (clientId === LEGACY_XUNLEI_QR_CLIENT && String(errResp.error || '') === 'captcha_invalid') {
+            reject(new Error('该迅雷账号是旧版扫码授权，请在“账号管理”删除后重新扫码登录即可正常读取目录'))
+            return
+          }
           reject(new Error(`${errResp.error || '迅雷接口请求失败'}${status}${detail ? `: ${detail}` : ''}`))
           return
         }
@@ -225,11 +229,49 @@ async function refreshAccessToken(refreshToken: string): Promise<TokenResp> {
 }
 
 /**
+ * 刷新浏览器登录（pan.xunlei.com / Xqp0kJBXWhwaTpB6）的 access_token
+ */
+async function refreshBrowserAccessToken(refreshToken: string): Promise<TokenResp> {
+  const ses = session.fromPartition('persist:xunlei')
+  const res = await ses.fetch(`${XLUSER_API_URL}/auth/token`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-client-id': BROWSER_CLIENT_ID,
+      'x-device-id': DEVICE_ID,
+    },
+    body: JSON.stringify({
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      client_id: BROWSER_CLIENT_ID,
+    }),
+  })
+  const data = await res.json() as TokenResp & { error?: string; error_description?: string }
+  if (!res.ok || data.error || !data.access_token) {
+    throw new Error(data.error_description || data.error || '迅雷网页登录续期失败，请重新登录')
+  }
+  return data
+}
+
+/**
  * 获取 captcha_token
  * 使用与登录窗口相同的参数（浏览器客户端参数）
  */
 async function getCaptchaToken(action: string, userId: string, clientId: string): Promise<CaptchaTokenResp> {
   const ses = session.fromPartition('persist:xunlei')
+  // 旧版设备码客户端（XW5SkOhLDjnOZP7J）不能携带浏览器客户端硬编码的 captcha_sign
+  const meta: Record<string, string> = clientId === LEGACY_XUNLEI_QR_CLIENT
+    ? { user_id: userId || '0' }
+    : {
+        username: '',
+        phone_number: '',
+        email: '',
+        package_name: 'pan.xunlei.com',
+        client_version: '1.45.0',
+        captcha_sign: CAPTCHA_SIGN,
+        timestamp: CAPTCHA_TIMESTAMP,
+        user_id: userId || '0',
+      }
   const res = await ses.fetch(`${XLUSER_API_URL}/shield/captcha/init`, {
     method: 'POST',
     headers: {
@@ -241,16 +283,7 @@ async function getCaptchaToken(action: string, userId: string, clientId: string)
       client_id: clientId,
       action,
       device_id: DEVICE_ID,
-      meta: {
-        username: '',
-        phone_number: '',
-        email: '',
-        package_name: 'pan.xunlei.com',
-        client_version: '1.45.0',
-        captcha_sign: CAPTCHA_SIGN,
-        timestamp: CAPTCHA_TIMESTAMP,
-        user_id: userId || '0',
-      },
+      meta,
     }),
   })
   return res.json() as Promise<CaptchaTokenResp>
@@ -294,8 +327,56 @@ async function doRefreshAccessToken(account: DriveAccount, onRefreshed?: (accoun
   const cached = tokenCache.get(account.id)
   log.info(`Xunlei: doRefreshAccessToken called, accountId=${account.id}, cached=${!!cached}, is_browser=${cached?.is_browser_token}`)
 
-  // 浏览器 token 不支持刷新（没有 client_secret）
+  // 设备码扫码授权（新版为网页端客户端 Xqp0kJBXWhwaTpB6，旧版为 XW5SkOhLDjnOZP7J）
+  if (account.credential.clientId === XUNLEI_QR_CLIENT || account.credential.clientId === LEGACY_XUNLEI_QR_CLIENT) {
+    const clientId = account.credential.clientId
+    let cred = account.credential
+    if (!cred.accessToken || !cred.expiresAt || cred.expiresAt <= Date.now() + 60_000) {
+      cred = await refreshXunleiQrToken(cred)
+      account.credential = cred
+      onRefreshed?.(account.id, cred)
+    }
+    if (!cred.userId || !cred.accessToken || !cred.expiresAt) throw new Error('迅雷扫码登录信息不完整')
+    tokenCache.set(account.id, {
+      access_token: cred.accessToken, refresh_token: cred.refreshToken || '', user_id: cred.userId,
+      token_type: 'Bearer', expires_at: cred.expiresAt, client_id: clientId,
+      is_browser_token: clientId === BROWSER_CLIENT_ID,
+    })
+    return
+  }
+
+  // 浏览器登录 token（pan.xunlei.com，支持使用 refresh_token 自动续期）
   if (cached?.is_browser_token) {
+    if (cached.expires_at > Date.now() + 5 * 60 * 1000) {
+      log.info('Xunlei: using cached browser token')
+      return
+    }
+    const browserRefreshToken = cached.refresh_token || account.credential.refreshToken
+    if (browserRefreshToken) {
+      log.info('Xunlei: refreshing browser access token...')
+      const result = await refreshBrowserAccessToken(browserRefreshToken)
+      const expiresAt = Date.now() + (Number(result.expires_in) > 60 ? result.expires_in - 60 : 3540) * 1000
+      const nextRefreshToken = result.refresh_token || browserRefreshToken
+      const nextUserId = result.user_id || cached.user_id
+      tokenCache.set(account.id, {
+        access_token: result.access_token,
+        token_type: result.token_type || 'Bearer',
+        refresh_token: nextRefreshToken,
+        user_id: nextUserId,
+        expires_at: expiresAt,
+        client_id: BROWSER_CLIENT_ID,
+        is_browser_token: true,
+      })
+      account.credential = {
+        ...account.credential,
+        accessToken: result.access_token,
+        refreshToken: nextRefreshToken,
+        userId: nextUserId,
+        expiresAt,
+      }
+      onRefreshed?.(account.id, account.credential)
+      return
+    }
     if (cached.expires_at <= Date.now()) {
       throw new Error('浏览器登录已过期，请重新登录')
     }
@@ -305,13 +386,46 @@ async function doRefreshAccessToken(account: DriveAccount, onRefreshed?: (accoun
 
   // 没有缓存但有 accessToken（浏览器登录，从数据库恢复）
   if (!cached && account.credential.accessToken && account.credential.userId) {
+    const savedAccessToken = account.credential.accessToken
+    const savedUserId = account.credential.userId
+    const savedRefreshToken = account.credential.refreshToken || ''
+    const savedExpiresAt = account.credential.expiresAt
+    if (savedRefreshToken && (!savedExpiresAt || savedExpiresAt <= Date.now() + 5 * 60 * 1000)) {
+      try {
+        log.info('Xunlei: refreshing browser token on restore...')
+        const result = await refreshBrowserAccessToken(savedRefreshToken)
+        const expiresAt = Date.now() + (Number(result.expires_in) > 60 ? result.expires_in - 60 : 3540) * 1000
+        const nextRefreshToken = result.refresh_token || savedRefreshToken
+        const nextUserId = result.user_id || savedUserId
+        tokenCache.set(account.id, {
+          access_token: result.access_token,
+          token_type: result.token_type || 'Bearer',
+          refresh_token: nextRefreshToken,
+          user_id: nextUserId,
+          expires_at: expiresAt,
+          client_id: BROWSER_CLIENT_ID,
+          is_browser_token: true,
+        })
+        account.credential = {
+          ...account.credential,
+          accessToken: result.access_token,
+          refreshToken: nextRefreshToken,
+          userId: nextUserId,
+          expiresAt,
+        }
+        onRefreshed?.(account.id, account.credential)
+        return
+      } catch (err) {
+        log.warn('Xunlei: browser token restore refresh failed, falling back to saved accessToken:', String(err))
+      }
+    }
     log.info('Xunlei: restoring browser token from credential')
     tokenCache.set(account.id, {
-      access_token: account.credential.accessToken,
+      access_token: savedAccessToken,
       token_type: 'Bearer',
-      refresh_token: '',
-      user_id: account.credential.userId,
-      expires_at: Date.now() + 3600 * 1000,  // 假设 1 小时有效
+      refresh_token: savedRefreshToken,
+      user_id: savedUserId,
+      expires_at: savedExpiresAt && savedExpiresAt > Date.now() ? savedExpiresAt : Date.now() + 3600 * 1000,
       client_id: BROWSER_CLIENT_ID,
       is_browser_token: true,
     })
@@ -392,7 +506,7 @@ async function ensureTokens(account: DriveAccount, onRefreshed?: (accountId: str
   // 确保 captcha token 有效
   let captchaToken = captchaCache.get(account.id)?.captcha_token || ''
   const cachedCaptcha = captchaCache.get(account.id)
-  if (!cachedCaptcha || cachedCaptcha.expires_at <= Date.now() + 5 * 60 * 1000) {
+  if (!cachedCaptcha || cachedCaptcha.expires_at <= Date.now() + 30 * 1000) {
     const existingCaptchaLock = captchaLocks.get(account.id)
     if (existingCaptchaLock) {
       captchaToken = await existingCaptchaLock
@@ -880,8 +994,9 @@ export class XunleiAdapter implements DriveAdapter {
         body: JSON.stringify(body),
       })
       const data = await xunleiFetchData(res)
-      if (typeof data?.id !== 'string' || !data.id) throw new Error('迅雷新建文件夹响应缺少 ID')
-      return mapXunleiFile(data, account.id)
+      const created = data?.file && typeof data.file === 'object' ? data.file : data
+      if (typeof created?.id !== 'string' || !created.id) throw new Error('迅雷新建文件夹响应缺少 ID')
+      return mapXunleiFile(created, account.id)
     } catch (err) {
       log.error(`Xunlei mkdir error:`, String(err))
       throw err
@@ -960,10 +1075,17 @@ export class XunleiAdapter implements DriveAdapter {
   async getDownloadUrl(account: DriveAccount, fileId: string): Promise<string> {
     const { accessToken, captchaToken, clientId, driveApi } = await ensureTokens(account, this._onCredentialRefreshed)
     const url = `${driveApi}/files/${fileId}?extra=download_url`
-    log.info(`Xunlei getDownloadUrl: ${url}`)
-    const res = await xunleiRequest<any>(url, 'GET', accessToken, captchaToken, clientId)
-    log.info(`Xunlei getDownloadUrl response: ${JSON.stringify(res).substring(0, 500)}`)
-    return res.download_url || res.web_content_link || res.extra?.download_url || ''
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 700))
+      log.info(`Xunlei getDownloadUrl: ${url}`)
+      const res = await xunleiRequest<any>(url, 'GET', accessToken, captchaToken, clientId)
+      log.info(`Xunlei getDownloadUrl response: ${JSON.stringify(res).substring(0, 500)}`)
+      const link = res.download_url || res.web_content_link || res.extra?.download_url || ''
+      if (link) return link
+      // 刚通过 S3 上传的文件迅雷服务端需要约 0.5~1.5 秒生成下载直链，短暂等待后重试
+      if (res.kind !== 'drive#file') break
+    }
+    return ''
   }
 
   async saveSharedFiles(account: DriveAccount, input: TransferLinkInput, targetDirId: string): Promise<TransferResult> {
@@ -1193,9 +1315,10 @@ export class XunleiAdapter implements DriveAdapter {
       })())
       try {
         const response = await ses.fetch(endpoint.toString(), {
-          method: 'PUT', signal, headers: { ...headers, 'Content-Length': String(fileSize) },
+          method: 'PUT', signal, headers,
           body: Readable.toWeb(source) as unknown as BodyInit,
-        })
+          duplex: 'half',
+        } as RequestInit)
         signal.throwIfAborted()
         if (!response.ok) throw new Error(`迅雷 S3 上传失败 (HTTP ${response.status})`)
         // A successful S3 PutObject stores the object. The reference driver

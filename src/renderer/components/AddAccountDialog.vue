@@ -1,7 +1,8 @@
 <template>
   <el-dialog
     :model-value="modelValue"
-    width="640px"
+    width="min(680px, 94vw)"
+    top="6vh"
     :show-close="true"
     @close="onClose"
     class="add-account-dialog"
@@ -10,6 +11,7 @@
     <template #header>
       <div class="dialog-header">
         <h2>添加网盘账号</h2>
+        <p>选择网盘后，使用推荐方式登录或填写已有授权。</p>
       </div>
     </template>
 
@@ -35,6 +37,8 @@
         :key="m.key"
         class="method-btn"
         :class="{ active: activeMethod === m.key }"
+        type="button"
+        :aria-pressed="activeMethod === m.key"
         @click="activeMethod = m.key"
       >
         <component :is="m.icon" :size="16" />
@@ -42,7 +46,10 @@
       </button>
     </div>
 
-    <div v-if="authSupportHint" class="auth-support-hint">
+    <QrAccountLogin v-if="modelValue && qrPlatform" :key="qrPlatform" :platform="qrPlatform"
+      @saved="onQrSaved" />
+
+    <div v-if="!qrPlatform && authSupportHint" class="auth-support-hint">
       <ShieldCheck :size="14" />
       <span>{{ authSupportHint }}</span>
     </div>
@@ -186,50 +193,10 @@
     </div>
 
     <div v-if="selectedPlatform === 'quark' && activeMethod === 'auto'" class="method-body">
-      <div class="split-layout">
-        <div class="steps-panel">
-          <div class="step-item" v-for="(step, i) in quarkSteps" :key="i">
-            <div class="step-num" :class="{ done: quarkAutoStep === 'success' && i < 4 }">
-              <Check v-if="quarkAutoStep === 'success' && i < 4" :size="14" />
-              <span v-else>{{ i + 1 }}</span>
-            </div>
-            <div class="step-content">
-              <div class="step-title">{{ step.title }}</div>
-              <div class="step-desc">{{ step.desc }}</div>
-            </div>
-          </div>
-        </div>
-        <div class="action-panel">
-          <div class="status-tag" :class="quarkAutoStep">
-            <component :is="stepStatusIcon(quarkAutoStep)" :size="14" />
-            {{ stepStatusText(quarkAutoStep, '扫码') }}
-          </div>
-          <div v-if="quarkAutoStep === 'idle'" class="action-center">
-            <el-button type="primary" size="large" @click="startQuarkAuto">
-              <Monitor :size="16" style="margin-right: 6px" />
-              开始登录
-            </el-button>
-            <p class="action-hint">将打开夸克网盘登录页面，请用夸克 App 扫码</p>
-          </div>
-          <div v-else-if="quarkAutoStep === 'logging'" class="action-center">
-            <div class="pulse-ring"><Monitor :size="28" /></div>
-            <p class="action-hint">请在弹出的窗口中扫码登录</p>
-          </div>
-          <div v-else-if="quarkAutoStep === 'success'" class="action-center success">
-            <CheckCircle2 :size="32" />
-            <p class="nickname">{{ quarkAutoResult.nickname }}</p>
-          </div>
-          <div v-else-if="quarkAutoStep === 'failed'" class="action-center failed">
-            <XCircle :size="32" />
-            <p>{{ quarkAutoError }}</p>
-            <el-button size="small" @click="resetQuarkAuto">重试</el-button>
-          </div>
-        </div>
-      </div>
-      <div class="security-notice">
-        <ShieldCheck :size="14" />
-        <span>登录态仅保存在本地 · Cookie 加密存储 · 不读取系统浏览器数据</span>
-      </div>
+      <InlineAccountLogin :key="'quark-' + contextVersion" platform="quark" @result="onInlineResult('quark', $event)" @fallback="startQuarkAuto" />
+      <p v-if="quarkAuto.step === 'logging'" class="action-hint">请在官方登录窗口中完成登录。</p>
+      <p v-if="quarkAuto.step === 'success'" class="action-hint">{{ quarkAuto.result.nickname || '夸克用户' }} 登录成功，请添加账号。</p>
+      <p v-if="quarkAuto.step === 'failed'" class="oauth-error">{{ quarkAuto.error }}</p>
     </div>
 
     <!-- Quark: Manual Cookie -->
@@ -268,8 +235,8 @@
       <div class="split-layout">
         <div class="steps-panel">
           <div class="step-item" v-for="(step, i) in baiduCookieSteps" :key="i">
-            <div class="step-num" :class="{ done: baiduAutoStep === 'success' && i < 4 }">
-              <Check v-if="baiduAutoStep === 'success' && i < 4" :size="14" />
+            <div class="step-num" :class="{ done: baiduAuto.step === 'success' && i < 4 }">
+              <Check v-if="baiduAuto.step === 'success' && i < 4" :size="14" />
               <span v-else>{{ i + 1 }}</span>
             </div>
             <div class="step-content">
@@ -279,28 +246,28 @@
           </div>
         </div>
         <div class="action-panel">
-          <div class="status-tag" :class="baiduAutoStep">
-            <component :is="stepStatusIcon(baiduAutoStep)" :size="14" />
-            {{ stepStatusText(baiduAutoStep, '登录') }}
+          <div class="status-tag" :class="baiduAuto.step">
+            <component :is="stepStatusIcon(baiduAuto.step)" :size="14" />
+            {{ stepStatusText(baiduAuto.step, '登录') }}
           </div>
-          <div v-if="baiduAutoStep === 'idle'" class="action-center">
+          <div v-if="baiduAuto.step === 'idle'" class="action-center">
             <el-button type="primary" size="large" @click="startBaiduAuto">
               <Monitor :size="16" style="margin-right: 6px" />
               开始登录
             </el-button>
             <p class="action-hint">将打开百度网盘登录页面</p>
           </div>
-          <div v-else-if="baiduAutoStep === 'logging'" class="action-center">
+          <div v-else-if="baiduAuto.step === 'logging'" class="action-center">
             <div class="pulse-ring"><Monitor :size="28" /></div>
             <p class="action-hint">请在弹出的窗口中登录百度账号</p>
           </div>
-          <div v-else-if="baiduAutoStep === 'success'" class="action-center success">
+          <div v-else-if="baiduAuto.step === 'success'" class="action-center success">
             <CheckCircle2 :size="32" />
-            <p class="nickname">{{ baiduAutoResult.nickname }}</p>
+            <p class="nickname">{{ baiduAuto.result.nickname }}</p>
           </div>
-          <div v-else-if="baiduAutoStep === 'failed'" class="action-center failed">
+          <div v-else-if="baiduAuto.step === 'failed'" class="action-center failed">
             <XCircle :size="32" />
-            <p>{{ baiduAutoError }}</p>
+            <p>{{ baiduAuto.error }}</p>
             <el-button size="small" @click="resetBaiduAuto">重试</el-button>
           </div>
         </div>
@@ -398,50 +365,10 @@
 
     <!-- UC: Auto Cookie Login -->
     <div v-if="selectedPlatform === 'uc' && activeMethod === 'auto'" class="method-body">
-      <div class="split-layout">
-        <div class="steps-panel">
-          <div class="step-item" v-for="(step, i) in ucSteps" :key="i">
-            <div class="step-num" :class="{ done: ucAutoStep === 'success' && i < 4 }">
-              <Check v-if="ucAutoStep === 'success' && i < 4" :size="14" />
-              <span v-else>{{ i + 1 }}</span>
-            </div>
-            <div class="step-content">
-              <div class="step-title">{{ step.title }}</div>
-              <div class="step-desc">{{ step.desc }}</div>
-            </div>
-          </div>
-        </div>
-        <div class="action-panel">
-          <div class="status-tag" :class="ucAutoStep">
-            <component :is="stepStatusIcon(ucAutoStep)" :size="14" />
-            {{ stepStatusText(ucAutoStep, '登录') }}
-          </div>
-          <div v-if="ucAutoStep === 'idle'" class="action-center">
-            <el-button type="primary" size="large" @click="startUcAuto">
-              <Monitor :size="16" style="margin-right: 6px" />
-              开始登录
-            </el-button>
-            <p class="action-hint">将打开 UC 网盘登录页面</p>
-          </div>
-          <div v-else-if="ucAutoStep === 'logging'" class="action-center">
-            <div class="pulse-ring"><Monitor :size="28" /></div>
-            <p class="action-hint">请在弹出的窗口中登录 UC 账号</p>
-          </div>
-          <div v-else-if="ucAutoStep === 'success'" class="action-center success">
-            <CheckCircle2 :size="32" />
-            <p class="nickname">{{ ucAutoResult.nickname }}</p>
-          </div>
-          <div v-else-if="ucAutoStep === 'failed'" class="action-center failed">
-            <XCircle :size="32" />
-            <p>{{ ucAutoError }}</p>
-            <el-button size="small" @click="resetUcAuto">重试</el-button>
-          </div>
-        </div>
-      </div>
-      <div class="security-notice">
-        <ShieldCheck :size="14" />
-        <span>登录态仅保存在本地 · Cookie 加密存储</span>
-      </div>
+      <InlineAccountLogin :key="'uc-' + contextVersion" platform="uc" @result="onInlineResult('uc', $event)" @fallback="startUcAuto" />
+      <p v-if="ucAuto.step === 'logging'" class="action-hint">请在官方登录窗口中完成登录。</p>
+      <p v-if="ucAuto.step === 'success'" class="action-hint">{{ ucAuto.result.nickname || 'UC用户' }} 登录成功，请添加账号。</p>
+      <p v-if="ucAuto.step === 'failed'" class="oauth-error">{{ ucAuto.error }}</p>
     </div>
 
     <!-- UC: Manual Cookie -->
@@ -472,8 +399,8 @@
       <div class="split-layout">
         <div class="steps-panel">
           <div class="step-item" v-for="(step, i) in xunleiSteps" :key="i">
-            <div class="step-num" :class="{ done: xunleiAutoStep === 'success' && i < 4 }">
-              <Check v-if="xunleiAutoStep === 'success' && i < 4" :size="14" />
+            <div class="step-num" :class="{ done: xunleiAuto.step === 'success' && i < 4 }">
+              <Check v-if="xunleiAuto.step === 'success' && i < 4" :size="14" />
               <span v-else>{{ i + 1 }}</span>
             </div>
             <div class="step-content">
@@ -483,28 +410,28 @@
           </div>
         </div>
         <div class="action-panel">
-          <div class="status-tag" :class="xunleiAutoStep">
-            <component :is="stepStatusIcon(xunleiAutoStep)" :size="14" />
-            {{ stepStatusText(xunleiAutoStep, '登录') }}
+          <div class="status-tag" :class="xunleiAuto.step">
+            <component :is="stepStatusIcon(xunleiAuto.step)" :size="14" />
+            {{ stepStatusText(xunleiAuto.step, '登录') }}
           </div>
-          <div v-if="xunleiAutoStep === 'idle'" class="action-center">
+          <div v-if="xunleiAuto.step === 'idle'" class="action-center">
             <el-button type="primary" size="large" @click="startXunleiAuto">
               <Monitor :size="16" style="margin-right: 6px" />
               开始登录
             </el-button>
             <p class="action-hint">将打开迅雷官方授权登录页面，登录后自动获取访问 Token</p>
           </div>
-          <div v-else-if="xunleiAutoStep === 'logging'" class="action-center">
+          <div v-else-if="xunleiAuto.step === 'logging'" class="action-center">
             <div class="pulse-ring"><Monitor :size="28" /></div>
             <p class="action-hint">请在弹出的窗口中登录迅雷账号</p>
           </div>
-          <div v-else-if="xunleiAutoStep === 'success'" class="action-center success">
+          <div v-else-if="xunleiAuto.step === 'success'" class="action-center success">
             <CheckCircle2 :size="32" />
-            <p class="nickname">{{ xunleiAutoResult.nickname }}</p>
+            <p class="nickname">{{ xunleiAuto.result.nickname }}</p>
           </div>
-          <div v-else-if="xunleiAutoStep === 'failed'" class="action-center failed">
+          <div v-else-if="xunleiAuto.step === 'failed'" class="action-center failed">
             <XCircle :size="32" />
-            <p>{{ xunleiAutoError }}</p>
+            <p>{{ xunleiAuto.error }}</p>
             <el-button size="small" @click="resetXunleiAuto">重试</el-button>
           </div>
         </div>
@@ -539,22 +466,26 @@
     <template #footer>
       <div class="dialog-footer">
         <el-button @click="onClose">取消</el-button>
-        <el-button type="primary" @click="onConfirm" :loading="saving">添加账号</el-button>
+        <el-button v-if="!qrPlatform" type="primary" @click="onConfirm" :loading="saving">添加账号</el-button>
       </div>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, markRaw, watch } from 'vue'
+import { qrApps, type QrPlatform } from '@shared/qr-login'
+import QrAccountLogin from './QrAccountLogin.vue'
+import { ref, computed, markRaw, shallowRef, watch, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import {
-  Globe, PenSquare, KeyRound, Monitor, Check, CheckCircle2,
+  QrCode, Globe, PenSquare, KeyRound, Monitor, Check, CheckCircle2,
   XCircle, ShieldCheck, ExternalLink, Key, Loader2,
 } from 'lucide-vue-next'
-import type { Platform, LoginType, DriveCredential } from '@shared/types'
-import { electronApi, type LoginResult, type BaiduLoginResult } from '../api/ipc'
+import type { AddAccountParams, Platform } from '@shared/types'
+import type { InlineLoginPlatform, InlineLoginResult } from '@shared/inline-login'
+import InlineAccountLogin from './InlineAccountLogin.vue'
+import { electronApi, type BaiduLoginResult } from '../api/ipc'
 
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; success: [] }>()
@@ -562,72 +493,127 @@ const router = useRouter()
 
 const saving = ref(false)
 const selectedPlatform = ref<Platform>('quark')
-const activeMethod = ref('auto')
+const activeMethod = ref('qr')
+const qrPlatform = computed(() => activeMethod.value === 'qr' && Object.prototype.hasOwnProperty.call(qrApps, selectedPlatform.value)
+  ? selectedPlatform.value as QrPlatform : null)
+
+function onQrSaved(nickname: string) {
+  ElMessage.success('已添加账号 ' + nickname)
+  emit('update:modelValue', false)
+  emit('success')
+  resetForms()
+}
+const contextVersion = ref(0)
+let disposed = false
+const requestVersions = new Map<string, number>()
+
+function captureRequest(channel: string): () => boolean {
+  const context = contextVersion.value
+  const version = (requestVersions.get(channel) || 0) + 1
+  requestVersions.set(channel, version)
+  return () => !disposed && props.modelValue && context === contextVersion.value && requestVersions.get(channel) === version
+}
 
 type Step = 'idle' | 'logging' | 'success' | 'failed'
+type WindowLoginState<Result> =
+  | { step: 'idle' | 'logging' }
+  | { step: 'success'; result: Result }
+  | { step: 'failed'; error: string }
+
+function createWindowLogin<Result extends { success: boolean; error?: string }>(
+  platform: InlineLoginPlatform | 'baidu' | 'xunlei',
+  login: () => Promise<Result>,
+) {
+  const state = shallowRef<WindowLoginState<Result>>({ step: 'idle' })
+  const channel = `${platform}-login`
+
+  function reset() { state.value = { step: 'idle' } }
+
+  async function start() {
+    const isCurrent = captureRequest(channel)
+    if (!isCurrent()) return
+    state.value = { step: 'logging' }
+    try {
+      const result = await login()
+      if (isCurrent()) {
+        state.value = result.success
+          ? { step: 'success', result }
+          : { step: 'failed', error: result.error || '登录失败' }
+      }
+    } catch (error) {
+      if (isCurrent()) state.value = { step: 'failed', error: String(error) }
+    }
+  }
+
+  function acceptInline(result: Result) {
+    captureRequest(channel)
+    state.value = result.success ? { step: 'success', result } : { step: 'idle' }
+  }
+
+  return { state, start, reset, acceptInline }
+}
+
+const autoLogins = {
+  quark: createWindowLogin('quark', () => electronApi.openQuarkLogin()),
+  baidu: createWindowLogin('baidu', () => electronApi.loginBaiduCookie()),
+  uc: createWindowLogin('uc', () => electronApi.loginUc()),
+  xunlei: createWindowLogin('xunlei', () => electronApi.openXunleiLogin()),
+}
+const { state: quarkAuto, start: startQuarkAuto } = autoLogins.quark
+const { state: baiduAuto, start: startBaiduAuto, reset: resetBaiduAuto } = autoLogins.baidu
+const { state: ucAuto, start: startUcAuto } = autoLogins.uc
+const { state: xunleiAuto, start: startXunleiAuto, reset: resetXunleiAuto } = autoLogins.xunlei
+
+function resetLoginChoices() {
+  for (const login of Object.values(autoLogins)) login.reset()
+  resetBaiduOAuth()
+  manualNickname.value = ''
+  manualCookie.value = ''
+  manualToken.value = ''
+}
+
+function invalidateRequests() {
+  contextVersion.value++
+  saving.value = false
+  aliyunExchanging.value = false
+  baiduOAuthOpening.value = false
+  for (const login of Object.values(autoLogins)) {
+    if (login.state.value.step === 'logging') login.reset()
+  }
+  if (baiduOAuthStep.value === 'exchanging') baiduOAuthStep.value = 'code'
+}
 
 // ── Login method definitions ──
 
-const quarkMethods = [
-  { key: 'auto', label: '自动获取 Cookie', icon: markRaw(Globe) },
-  { key: 'manual', label: '手动粘贴 Cookie', icon: markRaw(PenSquare) },
-]
+const qrMethod = { key: 'qr', label: '扫码登录', icon: markRaw(QrCode) }
 
-const baiduMethods = [
-  { key: 'auto', label: '自动获取 Cookie', icon: markRaw(Globe) },
-  { key: 'oauth', label: 'OAuth 授权', icon: markRaw(KeyRound) },
-  { key: 'manual', label: '手动粘贴 Cookie', icon: markRaw(PenSquare) },
-]
-
-const ucMethods = [
-  { key: 'auto', label: '自动获取 Cookie', icon: markRaw(Globe) },
-  { key: 'manual', label: '手动粘贴 Cookie', icon: markRaw(PenSquare) },
-]
-
-const xunleiMethods = [
-  { key: 'auto', label: '官方 OAuth 授权', icon: markRaw(Globe) },
-  { key: 'token', label: '粘贴 Refresh Token', icon: markRaw(KeyRound) },
-]
-
-const webdavMethods = [
-  { key: 'account', label: '服务器账号', icon: markRaw(KeyRound) },
-]
-
-const aliyunMethods = [
-  { key: 'oauth', label: '开放平台授权码', icon: markRaw(Globe) },
-]
-
-const pan123Methods = [
-  { key: 'token', label: '开放平台凭据', icon: markRaw(KeyRound) },
-]
-
-const aliyunWebMethods = [
-  { key: 'token', label: '粘贴网页版 Refresh Token', icon: markRaw(KeyRound) },
-]
-
-const currentMethods = computed(() => {
-  switch (selectedPlatform.value) {
-    case 'quark': return quarkMethods
-    case 'baidu': return baiduMethods
-    case 'uc': return ucMethods
-    case 'xunlei': return xunleiMethods
-    case 'webdav': return webdavMethods
-    case 'aliyun': return aliyunMethods
-    case 'pan123': return pan123Methods
-    case 'aliyun_web': return aliyunWebMethods
-    default: return quarkMethods
-  }
-})
+const webMethod = { key: 'auto', label: '网页登录', icon: markRaw(Globe) }
+const manualMethod = { key: 'manual', label: '手动粘贴 Cookie', icon: markRaw(PenSquare) }
+const cookieMethods = [qrMethod, webMethod, manualMethod]
+const loginMethods = {
+  quark: cookieMethods,
+  uc: cookieMethods,
+  baidu: [qrMethod, webMethod, { key: 'oauth', label: 'OAuth 授权', icon: markRaw(KeyRound) }, manualMethod],
+  xunlei: [qrMethod, webMethod, { key: 'token', label: '粘贴 Refresh Token', icon: markRaw(KeyRound) }],
+  webdav: [{ key: 'account', label: '服务器账号', icon: markRaw(KeyRound) }],
+  aliyun: [{ key: 'oauth', label: '开放平台授权码', icon: markRaw(Globe) }],
+  pan123: [{ key: 'token', label: '开放平台凭据', icon: markRaw(KeyRound) }],
+  aliyun_web: [{ key: 'token', label: '网页版 Refresh Token', icon: markRaw(KeyRound) }],
+}
+const currentMethods = computed(() => loginMethods[selectedPlatform.value])
 
 const authSupportHint = computed(() => {
   if (selectedPlatform.value === 'quark') {
-    return '夸克官方 OAuth 目前只开放给独立 Skill API；PanLite 文件管理使用网页登录会话，自动登录方式才能保证目录、上传和迁移完整可用。'
+    return '使用夸克官方网页会话，可在当前页扫码登录；二维码和验证方式由官方页面提供。页面无法使用时可选择官方登录窗口。'
   }
   if (selectedPlatform.value === 'uc') {
-    return 'UC 公开 OAuth 接口属于小游戏平台，不授予 UC 网盘文件权限；当前使用官方网页登录 Cookie。'
+    return '使用 UC 官方网页登录 Cookie，可在当前页完成登录；验证网盘权限后才允许保存，页面异常时可选择官方登录窗口。'
+  }
+  if (selectedPlatform.value === 'baidu') {
+    return '扫码和网页登录已支持文件管理、下载、预览、分享、转存与云端迁移；也可选用 OAuth 授权。'
   }
   if (selectedPlatform.value === 'xunlei') {
-    return '自动登录使用迅雷官方网页授权并保存访问 Token；手动 Refresh Token 仅作为备用方式。'
+    return '推荐使用扫码登录，也支持通过官方网页登录或已有的 Refresh Token。'
   }
   return ''
 })
@@ -637,14 +623,7 @@ function onPlatformChange() {
   if (selectedPlatform.value === 'aliyun') { aliyunCode.value = ''; aliyunError.value = ''; aliyunTokens.value = null; aliyunRefreshToken.value = '' }
   if (selectedPlatform.value === 'pan123') { pan123Tokens.value = null; pan123Error.value = ''; pan123ClientId.value = ''; pan123ClientSecret.value = '' }
   if (selectedPlatform.value === 'aliyun_web') { aliyunWebRefreshToken.value = '' }
-  resetQuarkAuto()
-  resetBaiduAuto()
-  resetBaiduOAuth()
-  resetUcAuto()
-  resetXunleiAuto()
-  manualNickname.value = ''
-  manualCookie.value = ''
-  manualToken.value = ''
+  resetLoginChoices()
 }
 
 // ── Step status helpers ──
@@ -667,37 +646,9 @@ function stepStatusText(step: Step, action: string) {
   }
 }
 
-// ── Quark Auto Cookie ──
-
-const quarkSteps = [
-  { title: '打开夸克网盘', desc: '打开官方登录页面' },
-  { title: '扫码登录', desc: '使用夸克 App 扫码' },
-  { title: '自动获取', desc: '登录成功后自动获取 Cookie' },
-  { title: '保存账号', desc: '验证通过后自动保存' },
-]
-
-const quarkAutoStep = ref<Step>('idle')
-const quarkAutoResult = ref<LoginResult>({ success: false })
-const quarkAutoError = ref('')
-
-async function startQuarkAuto() {
-  quarkAutoStep.value = 'logging'
-  quarkAutoError.value = ''
-  try {
-    const result = await electronApi.openQuarkLogin()
-    quarkAutoResult.value = result
-    quarkAutoStep.value = result.success ? 'success' : 'failed'
-    if (!result.success) quarkAutoError.value = result.error || '登录失败'
-  } catch (err) {
-    quarkAutoStep.value = 'failed'
-    quarkAutoError.value = String(err)
-  }
-}
-
-function resetQuarkAuto() {
-  quarkAutoStep.value = 'idle'
-  quarkAutoResult.value = { success: false }
-  quarkAutoError.value = ''
+function onInlineResult(platform: InlineLoginPlatform, result: InlineLoginResult) {
+  if (!props.modelValue || selectedPlatform.value !== platform || activeMethod.value !== 'auto') return
+  autoLogins[platform].acceptInline(result)
 }
 
 // ── Baidu Auto Cookie ──
@@ -706,32 +657,8 @@ const baiduCookieSteps = [
   { title: '打开百度网盘', desc: '打开官方登录页面' },
   { title: '登录账号', desc: '输入账号密码或扫码登录' },
   { title: '自动获取', desc: '登录成功后自动获取 Cookie' },
-  { title: '保存账号', desc: '验证通过后自动保存' },
+  { title: '保存账号', desc: '验证通过后点击“添加账号”' },
 ]
-
-const baiduAutoStep = ref<Step>('idle')
-const baiduAutoResult = ref<LoginResult>({ success: false })
-const baiduAutoError = ref('')
-
-async function startBaiduAuto() {
-  baiduAutoStep.value = 'logging'
-  baiduAutoError.value = ''
-  try {
-    const result = await electronApi.loginBaiduCookie()
-    baiduAutoResult.value = result
-    baiduAutoStep.value = result.success ? 'success' : 'failed'
-    if (!result.success) baiduAutoError.value = result.error || '登录失败'
-  } catch (err) {
-    baiduAutoStep.value = 'failed'
-    baiduAutoError.value = String(err)
-  }
-}
-
-function resetBaiduAuto() {
-  baiduAutoStep.value = 'idle'
-  baiduAutoResult.value = { success: false }
-  baiduAutoError.value = ''
-}
 
 // ── Baidu OAuth ──
 
@@ -752,10 +679,13 @@ const baiduOAuthResult = ref<BaiduLoginResult>({ success: false })
 const baiduOAuthNeedsConfig = computed(() => /Client ID|Client Secret|API 配置|尚未配置/.test(baiduOAuthError.value))
 
 async function openBaiduAuth() {
+  const isCurrent = captureRequest('baidu-auth-url')
+  if (!isCurrent()) return
   baiduOAuthOpening.value = true
   baiduOAuthError.value = ''
   try {
     const result = await electronApi.getBaiduAuthUrl()
+    if (!isCurrent()) return
     if (!result.success) {
       baiduOAuthError.value = result.error || '无法打开百度授权页面'
       ElMessage.error(baiduOAuthError.value)
@@ -764,10 +694,11 @@ async function openBaiduAuth() {
     baiduOAuthUrl.value = String(result.url || '')
     ElMessage.success('已在系统浏览器中打开百度授权页面')
   } catch (err) {
+    if (!isCurrent()) return
     baiduOAuthError.value = err instanceof Error ? err.message : String(err)
     ElMessage.error(baiduOAuthError.value)
   } finally {
-    baiduOAuthOpening.value = false
+    if (isCurrent()) baiduOAuthOpening.value = false
   }
 }
 
@@ -779,7 +710,7 @@ async function copyBaiduAuthUrl() {
 
 async function openBaiduSettings() {
   emit('update:modelValue', false)
-  await router.push('/settings')
+  await router.push({ path: '/settings', query: { section: 'accounts' } })
 }
 
 async function exchangeBaiduCode() {
@@ -787,10 +718,13 @@ async function exchangeBaiduCode() {
     ElMessage.warning('请输入授权码')
     return false
   }
+  const isCurrent = captureRequest('baidu-exchange')
+  if (!isCurrent()) return false
   baiduOAuthStep.value = 'exchanging'
   baiduOAuthError.value = ''
   try {
     const result = await electronApi.loginBaidu(baiduOAuthCode.value.trim())
+    if (!isCurrent()) return false
     baiduOAuthResult.value = result
     if (result.success) {
       baiduOAuthStep.value = 'success'
@@ -800,6 +734,7 @@ async function exchangeBaiduCode() {
     baiduOAuthError.value = result.error || '授权失败'
     return false
   } catch (err) {
+    if (!isCurrent()) return false
     baiduOAuthStep.value = 'failed'
     baiduOAuthError.value = String(err)
     return false
@@ -854,16 +789,20 @@ const pan123Tokens = ref<{ accessToken?: string; expiresIn?: number } | null>(nu
 const pan123Error = ref('')
 
 async function fetchPan123Token(): Promise<boolean> {
+  const isCurrent = captureRequest('pan123-token')
+  if (!isCurrent()) return false
   pan123Error.value = ''
   try {
     const clientId = pan123ClientId.value.trim()
     const clientSecret = pan123ClientSecret.value.trim()
     if (!clientId || !clientSecret) throw new Error('请填写开放平台 Client ID 和 Client Secret')
     const result = await electronApi.pan123FetchToken({ clientId, clientSecret })
+    if (!isCurrent()) return false
     if (!result.success || !result.tokens?.accessToken) throw new Error(result.error || '获取授权失败')
     pan123Tokens.value = result.tokens
     return true
   } catch (err) {
+    if (!isCurrent()) return false
     pan123Error.value = String(err instanceof Error ? err.message : err)
     ElMessage.error(pan123Error.value)
     return false
@@ -872,168 +811,79 @@ async function fetchPan123Token(): Promise<boolean> {
 
 async function openAliyunSettings() {
   emit('update:modelValue', false)
-  await router.push('/settings')
+  await router.push({ path: '/settings', query: { section: 'accounts' } })
 }
 
 async function exchangeAliyunCodeNow(): Promise<boolean> {
   if (!aliyunCode.value.trim()) { ElMessage.warning('请输入授权码'); return false }
+  const isCurrent = captureRequest('aliyun-exchange')
+  if (!isCurrent()) return false
   aliyunExchanging.value = true
   aliyunError.value = ''
   try {
     const result = await electronApi.aliyunExchangeCode(aliyunCode.value.trim())
+    if (!isCurrent()) return false
     if (!result.success || !result.tokens) throw new Error(result.error || '换取授权失败')
     aliyunTokens.value = result.tokens
     return true
   } catch (err) {
+    if (!isCurrent()) return false
     aliyunError.value = String(err instanceof Error ? err.message : err)
     return false
-  } finally { aliyunExchanging.value = false }
+  } finally { if (isCurrent()) aliyunExchanging.value = false }
 }
 const manualCookie = ref('')
 const manualToken = ref('')
 
-// ── UC Auto Cookie ──
-
-const ucSteps = [
-  { title: '打开UC网盘', desc: '打开官方登录页面' },
-  { title: '登录账号', desc: '登录您的UC账号' },
-  { title: '自动获取', desc: '登录成功后自动获取 Cookie' },
-  { title: '保存账号', desc: '验证通过后自动保存' },
-]
-
-const ucAutoStep = ref<Step>('idle')
-const ucAutoResult = ref<LoginResult>({ success: false })
-const ucAutoError = ref('')
-
-async function startUcAuto() {
-  ucAutoStep.value = 'logging'
-  ucAutoError.value = ''
-  try {
-    const result = await electronApi.loginUc()
-    ucAutoResult.value = result
-    ucAutoStep.value = result.success ? 'success' : 'failed'
-    if (!result.success) ucAutoError.value = result.error || '登录失败'
-  } catch (err) {
-    ucAutoStep.value = 'failed'
-    ucAutoError.value = String(err)
-  }
-}
-
-function resetUcAuto() {
-  ucAutoStep.value = 'idle'
-  ucAutoResult.value = { success: false }
-  ucAutoError.value = ''
-}
-
 // ── Xunlei Browser Login ──
-
-import type { XunleiLoginResult } from '../api/ipc'
 
 const xunleiSteps = [
   { title: '打开迅雷授权页', desc: '使用官方网页登录授权' },
   { title: '登录账号', desc: '扫码或输入账号密码登录' },
   { title: '获取 Token', desc: '授权成功后自动获取访问 Token' },
-  { title: '保存账号', desc: '验证通过后自动保存' },
+  { title: '保存账号', desc: '验证通过后点击“添加账号”' },
 ]
-
-const xunleiAutoStep = ref<Step>('idle')
-const xunleiAutoResult = ref<XunleiLoginResult>({ success: false })
-const xunleiAutoError = ref('')
-
-async function startXunleiAuto() {
-  xunleiAutoStep.value = 'logging'
-  xunleiAutoError.value = ''
-  try {
-    const result = await electronApi.openXunleiLogin()
-    xunleiAutoResult.value = result
-    xunleiAutoStep.value = result.success ? 'success' : 'failed'
-    if (!result.success) xunleiAutoError.value = result.error || '登录失败'
-  } catch (err) {
-    xunleiAutoStep.value = 'failed'
-    xunleiAutoError.value = String(err)
-  }
-}
-
-function resetXunleiAuto() {
-  xunleiAutoStep.value = 'idle'
-  xunleiAutoResult.value = { success: false }
-  xunleiAutoError.value = ''
-}
 
 // ── Confirm ──
 
 async function onConfirm() {
+  if (qrPlatform.value) return
   if (saving.value) return
+  const isCurrent = captureRequest('save-account')
+  if (!isCurrent()) return
   saving.value = true
   try {
-    let params: {
-      platform: Platform; nickname: string; loginType: LoginType
-      credential: DriveCredential; userAgent?: string
-    }
-
+    let params: AddAccountParams
     const platform = selectedPlatform.value
 
-    if (platform === 'quark') {
-      if (activeMethod.value === 'auto') {
-        if (quarkAutoStep.value !== 'success') { ElMessage.warning('请先完成登录'); return }
-        params = {
-          platform: 'quark', nickname: quarkAutoResult.value.nickname || '夸克账号',
-          loginType: 'cookie',
-          credential: { cookies: quarkAutoResult.value.cookies, userAgent: quarkAutoResult.value.userAgent },
-          userAgent: quarkAutoResult.value.userAgent,
-        }
-      } else {
-        if (!manualCookie.value.trim()) { ElMessage.warning('请输入 Cookie'); return }
-        params = {
-          platform: 'quark', nickname: manualNickname.value || '夸克账号',
-          loginType: 'cookie',
-          credential: { cookies: manualCookie.value.trim() },
-        }
+    if (platform === 'baidu' && activeMethod.value === 'oauth') {
+      if (baiduOAuthStep.value === 'code' && !await exchangeBaiduCode()) return
+      if (baiduOAuthStep.value !== 'success') { ElMessage.warning('请先完成授权'); return }
+      params = {
+        platform, nickname: baiduOAuthNickname.value || baiduOAuthResult.value.nickname || '百度账号',
+        loginType: 'oauth',
+        credential: {
+          accessToken: baiduOAuthResult.value.accessToken,
+          refreshToken: baiduOAuthResult.value.refreshToken,
+          expiresAt: Date.now() + (baiduOAuthResult.value.expiresIn || 0) * 1000,
+        },
       }
-    } else if (platform === 'baidu') {
+    } else if (platform === 'quark' || platform === 'baidu' || platform === 'uc') {
+      const defaultName = { quark: '夸克账号', baidu: '百度账号', uc: 'UC账号' }[platform]
       if (activeMethod.value === 'auto') {
-        if (baiduAutoStep.value !== 'success') { ElMessage.warning('请先完成登录'); return }
+        const login = autoLogins[platform].state.value
+        if (login.step !== 'success') { ElMessage.warning('请先完成登录'); return }
+        const { nickname, cookies, userAgent } = login.result
         params = {
-          platform: 'baidu', nickname: baiduAutoResult.value.nickname || '百度账号',
+          platform, nickname: nickname || defaultName,
           loginType: 'cookie',
-          credential: { cookies: baiduAutoResult.value.cookies },
-          userAgent: baiduAutoResult.value.userAgent,
-        }
-      } else if (activeMethod.value === 'oauth') {
-        if (baiduOAuthStep.value === 'code') { const ok = await exchangeBaiduCode(); if (!ok) return }
-        if (baiduOAuthStep.value !== 'success') { ElMessage.warning('请先完成授权'); return }
-        params = {
-          platform: 'baidu', nickname: baiduOAuthNickname.value || baiduOAuthResult.value.nickname || '百度账号',
-          loginType: 'oauth',
-          credential: {
-            accessToken: baiduOAuthResult.value.accessToken,
-            refreshToken: baiduOAuthResult.value.refreshToken,
-            expiresAt: Date.now() + (baiduOAuthResult.value.expiresIn || 0) * 1000,
-          },
+          credential: platform === 'quark' ? { cookies, userAgent } : { cookies },
+          ...(platform === 'uc' ? {} : { userAgent }),
         }
       } else {
-        if (!manualCookie.value.trim()) { ElMessage.warning('请输入 Cookie'); return }
-        params = {
-          platform: 'baidu', nickname: manualNickname.value || '百度账号',
-          loginType: 'cookie',
-          credential: { cookies: manualCookie.value.trim() },
-        }
-      }
-    } else if (platform === 'uc') {
-      if (activeMethod.value === 'auto') {
-        if (ucAutoStep.value !== 'success') { ElMessage.warning('请先完成登录'); return }
-        params = {
-          platform: 'uc', nickname: ucAutoResult.value.nickname || 'UC账号',
-          loginType: 'cookie',
-          credential: { cookies: ucAutoResult.value.cookies },
-        }
-      } else {
-        if (!manualCookie.value.trim()) { ElMessage.warning('请输入 Cookie'); return }
-        params = {
-          platform: 'uc', nickname: manualNickname.value || 'UC账号',
-          loginType: 'cookie',
-          credential: { cookies: manualCookie.value.trim() },
-        }
+        const cookies = manualCookie.value.trim()
+        if (!cookies) { ElMessage.warning('请输入 Cookie'); return }
+        params = { platform, nickname: manualNickname.value || defaultName, loginType: 'cookie', credential: { cookies } }
       }
     } else if (platform === 'aliyun') {
       const refreshToken = aliyunRefreshToken.value.trim()
@@ -1093,14 +943,14 @@ async function onConfirm() {
       }
     } else if (platform === 'xunlei') {
       if (activeMethod.value === 'auto') {
-        if (xunleiAutoStep.value !== 'success') { ElMessage.warning('请先完成登录'); return }
+        if (xunleiAuto.value.step !== 'success') { ElMessage.warning('请先完成登录'); return }
         params = {
-          platform: 'xunlei', nickname: xunleiAutoResult.value.nickname || '迅雷账号',
+          platform: 'xunlei', nickname: xunleiAuto.value.result.nickname || '迅雷账号',
           loginType: 'oauth',
           credential: {
-            refreshToken: xunleiAutoResult.value.refreshToken,
-            accessToken: xunleiAutoResult.value.accessToken,
-            userId: xunleiAutoResult.value.userId,
+            refreshToken: xunleiAuto.value.result.refreshToken,
+            accessToken: xunleiAuto.value.result.accessToken,
+            userId: xunleiAuto.value.result.userId,
           },
         }
       } else {
@@ -1116,7 +966,9 @@ async function onConfirm() {
       return
     }
 
+    if (!isCurrent()) return
     const result = await electronApi.addAccount(params)
+    if (!isCurrent()) return
     if (result.success) {
       ElMessage.success('账号添加成功')
       emit('update:modelValue', false)
@@ -1126,21 +978,15 @@ async function onConfirm() {
       ElMessage.error(result.error || '添加失败')
     }
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally { saving.value = false }
+    if (isCurrent()) ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally { if (isCurrent()) saving.value = false }
 }
 
 function resetForms() {
+  invalidateRequests()
   selectedPlatform.value = 'quark'
-  activeMethod.value = 'auto'
-  resetQuarkAuto()
-  resetBaiduAuto()
-  resetBaiduOAuth()
-  resetUcAuto()
-  resetXunleiAuto()
-  manualNickname.value = ''
-  manualCookie.value = ''
-  manualToken.value = ''
+  activeMethod.value = 'qr'
+  resetLoginChoices()
   webdavServerUrl.value = ''
   webdavUsername.value = ''
   webdavPassword.value = ''
@@ -1159,14 +1005,23 @@ function resetForms() {
   pan123Error.value = ''
 }
 
-function onClose() { emit('update:modelValue', false) }
+function onClose() { resetForms(); emit('update:modelValue', false) }
 
-watch(() => props.modelValue, (open) => { if (!open) resetForms() })
-watch([pan123ClientId, pan123ClientSecret], () => { pan123Tokens.value = null }, { flush: 'sync' })
-watch(aliyunCode, () => { aliyunTokens.value = null }, { flush: 'sync' })
+watch(() => props.modelValue, (open) => { if (!open) resetForms() }, { flush: 'sync' })
+watch([selectedPlatform, activeMethod], invalidateRequests, { flush: 'sync' })
+watch([pan123ClientId, pan123ClientSecret], () => { invalidateRequests(); pan123Tokens.value = null }, { flush: 'sync' })
+watch([aliyunCode, aliyunRefreshToken], () => { invalidateRequests(); aliyunTokens.value = null }, { flush: 'sync' })
+watch(baiduOAuthCode, () => {
+  invalidateRequests()
+  baiduOAuthResult.value = { success: false }
+  baiduOAuthStep.value = 'code'
+}, { flush: 'sync' })
+onBeforeUnmount(() => { disposed = true; invalidateRequests() })
 </script>
 
 <style scoped>
+.dialog-header p { margin-top: 6px; color: var(--pl-text-secondary); font-size: 13px; line-height: 1.6; }
+.method-selector { flex-wrap: wrap; }
 .dialog-header h2 {
   font-size: 18px;
   font-weight: 700;
@@ -1200,14 +1055,14 @@ watch(aliyunCode, () => { aliyunTokens.value = null }, { flush: 'sync' })
   gap: 8px;
   margin: -8px 0 16px;
   padding: 9px 11px;
-  border: 1px solid #dbe7fb;
+  border: 1px solid var(--pl-primary-border);
   border-radius: 8px;
-  color: #536b8d;
-  background: #f5f8ff;
+  color: var(--pl-text-secondary);
+  background: var(--pl-primary-soft);
   font-size: 12px;
   line-height: 1.55;
 }
-.auth-support-hint svg { flex: 0 0 auto; margin-top: 2px; color: #4c82df; }
+.auth-support-hint svg { flex: 0 0 auto; margin-top: 2px; color: var(--pl-primary); }
 
 .method-btn {
   display: flex;
@@ -1224,7 +1079,7 @@ watch(aliyunCode, () => { aliyunTokens.value = null }, { flush: 'sync' })
   transition: all 0.15s;
 }
 .method-btn:hover { border-color: var(--pl-border); background: var(--pl-surface-subtle); }
-.method-btn.active { background: #eff6ff; border-color: #93c5fd; color: #3b82f6; }
+.method-btn.active { background: var(--pl-primary-soft); border-color: var(--pl-primary); color: var(--pl-primary); }
 
 /* ── Method body ── */
 .method-body {
@@ -1267,11 +1122,11 @@ watch(aliyunCode, () => { aliyunTokens.value = null }, { flush: 'sync' })
   font-weight: 600;
   flex-shrink: 0;
 }
-.step-num.done { background: #22c55e; color: #ffffff; }
+.step-num.done { background: var(--pl-success); color: #ffffff; }
 
 .step-content { min-width: 0; }
 .step-title { font-size: 13px; font-weight: 600; color: var(--pl-text); }
-.step-desc { font-size: 12px; color: var(--pl-text-muted); margin-top: 2px; }
+.step-desc { font-size: 12px; color: var(--pl-text-secondary); margin-top: 2px; line-height: 1.6; }
 
 .action-panel {
   flex: 1;
@@ -1292,10 +1147,10 @@ watch(aliyunCode, () => { aliyunTokens.value = null }, { flush: 'sync' })
   color: var(--pl-text-secondary);
   align-self: flex-start;
 }
-.status-tag.logging { background: var(--pl-surface); color: #f59e0b; }
+.status-tag.logging { background: var(--pl-warning-soft); color: var(--pl-warning); }
 .status-tag.logging svg { animation: spin 1s linear infinite; }
-.status-tag.success { background: #f0fdf4; color: #22c55e; }
-.status-tag.failed { background: #fef2f2; color: #ef4444; }
+.status-tag.success { background: var(--pl-success-soft); color: var(--pl-success); }
+.status-tag.failed { background: var(--pl-danger-soft); color: var(--pl-danger); }
 
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
@@ -1307,8 +1162,8 @@ watch(aliyunCode, () => { aliyunTokens.value = null }, { flush: 'sync' })
   justify-content: center;
   gap: 12px;
 }
-.action-center.success { color: #22c55e; }
-.action-center.failed { color: #ef4444; }
+.action-center.success { color: var(--pl-success); }
+.action-center.failed { color: var(--pl-danger); }
 .nickname { font-size: 16px; font-weight: 600; color: var(--pl-text); }
 .action-hint { font-size: 13px; color: var(--pl-text-muted); }
 
@@ -1319,9 +1174,9 @@ watch(aliyunCode, () => { aliyunTokens.value = null }, { flush: 'sync' })
   gap: 10px;
   margin: -4px 0 14px;
   padding: 10px 12px;
-  border: 1px solid #f7d7a7;
+  border: 1px solid var(--pl-warning-border);
   border-radius: 8px;
-  color: #9a6512;
+  color: var(--pl-warning);
   background: var(--pl-surface);
   font-size: 12px;
   line-height: 1.55;
@@ -1332,11 +1187,11 @@ watch(aliyunCode, () => { aliyunTokens.value = null }, { flush: 'sync' })
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  background: #eff6ff;
+  background: var(--pl-primary-soft);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #3b82f6;
+  color: var(--pl-primary);
   animation: pulse 2s ease-in-out infinite;
 }
 @keyframes pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.1); opacity: 0.7; } }
@@ -1347,10 +1202,10 @@ watch(aliyunCode, () => { aliyunTokens.value = null }, { flush: 'sync' })
   gap: 8px;
   padding: 10px 14px;
   margin-top: 16px;
-  background: #f0fdf4;
+  background: var(--pl-success-soft);
   border-radius: 8px;
   font-size: 12px;
-  color: #16a34a;
+  color: var(--pl-success);
 }
 
 .form-card {
@@ -1422,7 +1277,7 @@ watch(aliyunCode, () => { aliyunTokens.value = null }, { flush: 'sync' })
   border-radius: 4px;
   font-size: var(--pl-font-xs);
   font-family: monospace;
-  color: #3b82f6;
+  color: var(--pl-primary);
   word-break: break-all;
 }
 

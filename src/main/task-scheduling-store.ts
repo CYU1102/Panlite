@@ -9,8 +9,17 @@ export function initializeTaskSchedulingSchema(db: Database.Database): void {
 }
 
 export function readTaskSchedule(db: Database.Database, taskId: string): TaskSchedule {
-  const row = db.prepare('SELECT priority, transfer_window, not_before FROM task_schedules WHERE task_id = ?').get(taskId) as
-    { priority: string; transfer_window: string | null; not_before: number | null } | undefined
+  const row = db.prepare('SELECT priority, transfer_window, not_before FROM task_schedules WHERE task_id = ?').get(taskId) as TaskScheduleRow | undefined
+  return decodeTaskSchedule(row)
+}
+
+interface TaskScheduleRow {
+  priority: string
+  transfer_window: string | null
+  not_before: number | null
+}
+
+export function decodeTaskSchedule(row: TaskScheduleRow | undefined): TaskSchedule {
   return row ? normalizeTaskSchedule({ priority: row.priority, window: row.transfer_window, notBefore: row.not_before }) : { ...DEFAULT_TASK_SCHEDULE }
 }
 

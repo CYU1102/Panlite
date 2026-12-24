@@ -510,12 +510,12 @@ export const webdavAdapter: DriveAdapter = {
         headers: {
           Authorization: ctx.auth,
           'Content-Type': 'application/octet-stream',
-          'Content-Length': String(total),
           ...(!options?.overwrite ? { 'If-None-Match': '*' } : {}),
         },
         body: Readable.toWeb(source.pipe(counter)) as unknown as BodyInit,
+        duplex: 'half',
         signal: options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(UPLOAD_TIMEOUT_MS)]) : AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
-      })
+      } as RequestInit)
       if (!response.ok && response.status !== 201 && response.status !== 204) {
         throw new Error(davErrorMessage(response.status, '上传'))
       }

@@ -19,7 +19,8 @@ let options: TaskResumableDownloadOptions
 let status: TaskStatus
 
 beforeEach(async () => {
-  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'panlite-task-resume-test-'))
+  // The JS realpathSync may retain Windows 8.3 names; publication uses native realpath.
+  directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'panlite-task-resume-test-')))
   bytes = content; etag = '"original"'; rangeSupported = true; headStatus = 200; ranges = []; methods = []; headers = []; override = undefined; status = 'running'
   server = http.createServer((request, response) => {
     methods.push(request.method ?? 'GET'); headers.push(request.headers)
@@ -67,6 +68,32 @@ function freshFile(raw: Record<string, unknown>): FileItem {
 }
 
 describe('task download integration with real loopback HTTP and owned disk cache', () => {
+  it('publishes through an ancestor alias and returns the physical target identity', async () => {
+    const physical = path.join(directory, 'physical'), alias = path.join(directory, 'alias')
+    fs.mkdirSync(path.join(physical, 'downloads'), { recursive: true })
+    fs.symlinkSync(physical, alias, 'junction')
+    try {
+      const target = path.join(alias, 'downloads', 'output.bin')
+      const result = await downloadTaskResumable({ ...options, targetPath: target })
+      expect(result).toMatchObject({ kind: 'downloaded', localPath: path.join(fs.realpathSync.native(physical), 'downloads', 'output.bin') })
+      expect(fs.readFileSync(target).equals(content)).toBe(true)
+    } finally { fs.unlinkSync(alias) }
+  })
+
+  it('rejects a target within the same cache when its root is supplied through an ancestor alias', async () => {
+    const physical = path.join(directory, 'physical'), alias = path.join(directory, 'alias')
+    const cache = path.join(physical, 'cache')
+    fs.mkdirSync(path.join(cache, 'downloads'), { recursive: true })
+    fs.symlinkSync(physical, alias, 'junction')
+    try {
+      const target = path.join(cache, 'downloads', 'output.bin')
+      await expect(downloadTaskResumable({ ...options, cacheRoot: path.join(alias, 'cache'), targetPath: target }))
+        .rejects.toThrow('下载目标不能位于续传缓存目录内')
+      expect(fs.existsSync(target)).toBe(false)
+      expect(methods).toEqual([])
+    } finally { fs.unlinkSync(alias) }
+  })
+
   it('prefers authenticated custom getDownloadSource transport for HEAD, Range and verify; publishes complete bytes', async () => {
     const custom = vi.fn(async (address: string, init?: RequestInit) => {
       const requestHeaders = new Headers(init?.headers); requestHeaders.set('X-Custom-Transport', 'yes')
@@ -160,6 +187,57 @@ describe('task download integration with real loopback HTTP and owned disk cache
     await clearTaskResumeCache(options.taskId, { cacheRoot: options.cacheRoot })
     expect(manifests()).toHaveLength(1); expect(fs.existsSync(originalManifest)).toBe(false)
     expect(fs.readFileSync(foreign, 'utf8')).toBe('keep')
+  })
+
+  it('does not remove a new attempt’s ownership marker during an overlapping cache clear', async () => {
+    await pauseAfter()
+    const originalUnlink = fsp.unlink.bind(fsp)
+    let unblockClear!: () => void, enteredClear!: () => void, enteredAttempt!: () => void, releaseAttempt!: () => void
+    const clearGate = new Promise<void>(resolve => { unblockClear = resolve })
+    const clearReady = new Promise<void>(resolve => { enteredClear = resolve })
+    const attemptReady = new Promise<void>(resolve => { enteredAttempt = resolve })
+    const attemptGate = new Promise<void>(resolve => { releaseAttempt = resolve })
+    vi.spyOn(fsp, 'unlink').mockImplementation(async file => {
+      if (/^job-[a-f\d]{64}\.json$/.test(path.basename(String(file)))) { enteredClear(); await clearGate }
+      return originalUnlink(file)
+    })
+    const clearing = clearTaskResumeCache(options.taskId, { cacheRoot: options.cacheRoot })
+    await clearReady
+    status = 'running'
+    const attempt = downloadTaskResumable({ ...options, getFreshFile: async () => { enteredAttempt(); await attemptGate; return freshFile({}) },
+      onCheckpoint: () => { status = 'paused' } })
+    try {
+      const early = await Promise.race([attemptReady.then(() => true), new Promise<false>(resolve => setTimeout(() => resolve(false), 300))])
+      expect(early).toBe(false)
+    } finally { unblockClear(); await clearing; releaseAttempt() }
+    await expect(attempt).rejects.toThrow()
+    expect(manifests()).toHaveLength(1)
+    expect(filesUnder(options.cacheRoot!).filter(file => /^job-[a-f\d]{64}\.json$/.test(path.basename(file)))).toHaveLength(1)
+    await clearTaskResumeCache(options.taskId, { cacheRoot: options.cacheRoot })
+    expect(manifests()).toHaveLength(0)
+  })
+
+  it('can cancel a new attempt while it waits for cache cleanup', async () => {
+    await pauseAfter()
+    const originalUnlink = fsp.unlink.bind(fsp)
+    let unblock!: () => void, entered!: () => void
+    const gate = new Promise<void>(resolve => { unblock = resolve }), ready = new Promise<void>(resolve => { entered = resolve })
+    vi.spyOn(fsp, 'unlink').mockImplementation(async file => {
+      if (/^job-[a-f\d]{64}\.json$/.test(path.basename(String(file)))) { entered(); await gate }
+      return originalUnlink(file)
+    })
+    const clearing = clearTaskResumeCache(options.taskId, { cacheRoot: options.cacheRoot })
+    await ready
+    status = 'running'
+    const controller = new AbortController()
+    const attempt = downloadTaskResumable({ ...options, signal: controller.signal })
+    try {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      controller.abort(new Error('cancel while waiting'))
+      await expect(attempt).rejects.toThrow('cancel while waiting')
+      expect(methods.filter(method => method === 'HEAD')).toHaveLength(1)
+    } finally { unblock(); await clearing }
+    expect(manifests()).toHaveLength(0)
   })
 
   it('removes owned parts when cancellation interrupts an active transfer', async () => {

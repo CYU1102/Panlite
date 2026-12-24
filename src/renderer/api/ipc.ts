@@ -1,6 +1,9 @@
+import type { QrPlatform, QrStart, QrProgress } from '@shared/qr-login'
 ﻿import type { AddAccountParams, DriveAccount, UploadFileInfo, UploadParams, DownloadParams, ArchiveMeta, ArchiveExtractOptions } from '@shared/types'
 
-import type { CloudTransferParams } from '@shared/types'
+import type { AccountCheckResult, AccountQuotaItem, CloudTransferParams } from '@shared/types'
+import type { FileListResponse, FileSearchOptions, FileSearchResponse } from '@shared/file-search'
+import type { TaskListQuery, TaskListResult, TaskListUpdate } from '@shared/task-list'
 import type { FilePreviewIpcResult } from '@shared/file-preview'
 import type { AiProcessingPolicy, AiProcessingPolicyResult } from '@shared/ai-processing-policy'
 import type { MembershipInfo } from '@shared/membership'
@@ -35,32 +38,6 @@ export interface AccountAddResult {
   error?: string
 }
 
-export interface AccountCheckResult {
-  success: boolean
-  status?: string
-  error?: string
-}
-
-export interface FileListResult {
-  success: boolean
-  files: any[]
-  parentId: string
-  hasMore: boolean
-  cached?: boolean
-  cacheTime?: number | null
-  offlineReason?: string
-  error?: string
-}
-
-export interface SearchResult {
-  success: boolean
-  files: any[]
-  keyword: string
-  hasMore: boolean
-  fromCache?: boolean
-  error?: string
-}
-
 export interface SimpleResult {
   success: boolean
   error?: string
@@ -77,52 +54,49 @@ export interface XunleiLoginResult {
 }
 
 import type { AppUpdateState, AppUpdateResult } from '../../shared/app-update'
+import type { ResourceShareOpen } from '../../shared/resource-browser'
+import type { InlineLoginPlatform, InlineLoginResult } from '../../shared/inline-login'
 
 declare global {
   interface Window {
     electronAPI: {
+      onResourceShareOpen: (callback: (payload: ResourceShareOpen) => void) => () => void
       getAppUpdateState: () => Promise<AppUpdateState>
       checkAppUpdate: () => Promise<AppUpdateResult>
       downloadAppUpdate: () => Promise<AppUpdateResult>
       installAppUpdate: () => Promise<AppUpdateResult>
       onAppUpdateChanged: (callback: (state: AppUpdateState) => void) => () => void
       openQuarkLogin: () => Promise<LoginResult>
+      startInlineLogin: (platform: InlineLoginPlatform) => Promise<InlineLoginResult>
+      getInlineLoginStatus: (id: string) => Promise<InlineLoginResult>
+      cancelInlineLogin: (id: string) => Promise<InlineLoginResult>
       getBaiduAuthUrl: () => Promise<SimpleResult>
       loginBaidu: (code: string) => Promise<BaiduLoginResult>
       loginBaiduCookie: () => Promise<LoginResult>
       loginUc: () => Promise<LoginResult>
       loginXunlei: (refreshToken: string) => Promise<SimpleResult & { refreshToken?: string; nickname?: string }>
       openXunleiLogin: () => Promise<XunleiLoginResult>
+      startQrLogin: (platform: QrPlatform) => Promise<QrStart>
+      pollQrLogin: (id: string) => Promise<QrProgress>
+      cancelQrLogin: (id: string) => Promise<void>
       addAccount: (params: AddAccountParams) => Promise<AccountAddResult>
       listAccounts: () => Promise<AccountListResult>
       deleteAccount: (id: string) => Promise<SimpleResult>
       checkAccount: (id: string) => Promise<AccountCheckResult>
       getAccountMembership: (id: string) => Promise<SimpleResult & { membership?: MembershipInfo }>
-      getAccountQuota: () => Promise<SimpleResult & { quotas?: Array<{ accountId: string; platform: string; nickname: string; quota: { used: number; total: number } | null; error?: string }> }>
-      listFiles: (accountId: string, parentId: string, useCache?: boolean) => Promise<FileListResult>
-      searchFiles: (accountId: string, keyword: string, options?: {
-        maxSize?: number
-        minSize?: number
-        fileTypes?: string[]
-        dateFrom?: number
-        dateTo?: number
-        useCache?: boolean
-      }) => Promise<SearchResult>
+      getAccountQuota: () => Promise<SimpleResult & { quotas?: AccountQuotaItem[] }>
+      listFiles: (accountId: string, parentId: string, useCache?: boolean) => Promise<FileListResponse>
+      searchFiles: (accountId: string, keyword: string, options?: FileSearchOptions) => Promise<FileSearchResponse>
       getSearchHistory: (accountId: string) => Promise<SimpleResult & { history?: Array<{ keyword: string; result_count: number; created_at: number }> }>
       clearSearchHistory: (accountId: string) => Promise<SimpleResult>
       mkdir: (accountId: string, parentId: string, name: string) => Promise<SimpleResult>
       renameFile: (accountId: string, fileId: string, newName: string) => Promise<SimpleResult>
       moveFiles: (accountId: string, fileIds: string[], targetDirId: string) => Promise<SimpleResult>
-      deleteFiles: (accountId: string, fileIds: string[]) => Promise<SimpleResult>
+      deleteFiles: (accountId: string, fileIds: string[], parentIds?: string[]) => Promise<SimpleResult>
       copyFiles: (accountId: string, fileIds: string[], targetDirId: string) => Promise<SimpleResult>
       getFileLink: (accountId: string, fileId: string) => Promise<SimpleResult & { url?: string }>
       prepareFilePreview: (accountId: string, fileId: string, fileName: string, fileSize?: number) => Promise<FilePreviewIpcResult>
       cleanupFilePreview: (sessionId: string) => Promise<FilePreviewIpcResult>
-      globalSearch: (input: unknown) => Promise<SimpleResult>
-      getGlobalSearchHistory: () => Promise<SimpleResult>
-      listSavedSearches: () => Promise<SimpleResult>
-      saveSearch: (input: unknown) => Promise<SimpleResult>
-      deleteSavedSearch: (id: string) => Promise<SimpleResult>
       batchRename: (accountId: string, items: { fileId: string; path?: string; newName: string }[]) => Promise<SimpleResult>
       batchMove: (accountId: string, items: { fileId: string; path?: string }[], targetDirId: string, targetPath?: string) => Promise<SimpleResult>
       batchDelete: (accountId: string, items: { fileId: string; path?: string }[]) => Promise<SimpleResult>
@@ -169,7 +143,7 @@ declare global {
       kkSourcesDelete: (id: string) => Promise<SimpleResult>
       urlEncrypt: (url: string) => Promise<SimpleResult & { encrypted?: string }>
       urlDecrypt: (encryptedUrl: string) => Promise<SimpleResult & { decrypted?: string }>
-      listTasks: () => Promise<SimpleResult>
+      listTasks: (query?: TaskListQuery) => Promise<TaskListResult>
       setTaskSchedule: (taskId: string, schedule: import('../../shared/task-scheduling').TaskSchedule) => Promise<SimpleResult>
       retryTask: (taskId: string) => Promise<SimpleResult>
       cancelTask: (taskId: string) => Promise<SimpleResult>
@@ -177,7 +151,7 @@ declare global {
       resumeTask: (taskId: string) => Promise<SimpleResult>
       deleteTask: (taskId: string) => Promise<SimpleResult>
       getTaskLogs: (taskId: string) => Promise<SimpleResult>
-      onTaskUpdated: (callback: (task: unknown) => void) => () => void
+      onTaskUpdated: (callback: (update: TaskListUpdate) => void) => () => void
       exportCsv: (accountId: string, parentId: string) => Promise<SimpleResult>
       showSaveDialog: (options: unknown) => Promise<{ canceled: boolean; filePath?: string }>
       showOpenDialog: (options: unknown) => Promise<{ canceled: boolean; filePaths?: string[] }>
@@ -212,8 +186,10 @@ declare global {
       subscriptionRunNow: (id: string) => Promise<SimpleResult>
       aiDocumentList: () => Promise<SimpleResult & { documents?: AiDocument[] }>
       aiDocumentDelete: (id: string) => Promise<SimpleResult>
+      aiDocumentDeleteBatch: (ids: string[]) => Promise<SimpleResult & { deleted?: number }>
       aiDocumentReindex: (id: string) => Promise<SimpleResult & { document?: AiDocument; taskId?: string }>
       aiTaskList: () => Promise<SimpleResult & { tasks?: AiTask[] }>
+      aiTaskClearHistory: () => Promise<SimpleResult & { cleared?: number }>
       aiCitationPreview: import('../../shared/ai-citation-preview').AiCitationPreviewBridge['aiCitationPreview']
       aiCitationPreviewCleanup: import('../../shared/ai-citation-preview').AiCitationPreviewBridge['aiCitationPreviewCleanup']
       aiProviderGet: () => Promise<SimpleResult & { config?: AiProviderConfig }>
@@ -255,4 +231,19 @@ declare global {
   }
 }
 
-export const electronApi = window.electronAPI
+import { plainIpcData } from './plain-ipc-data'
+
+function wrapElectronApi<T extends object>(api: T): T {
+  if (!api) return api
+  // contextBridge 暴露的对象属性为只读且不可配置，直接代理会触发 V8 Proxy 不变量报错，改用普通对象包装
+  const wrapped: Record<PropertyKey, unknown> = {}
+  for (const key of Reflect.ownKeys(api)) {
+    const value = Reflect.get(api, key)
+    wrapped[key] = typeof value === 'function'
+      ? (...args: unknown[]) => Reflect.apply(value, api, args.map(arg => plainIpcData(arg)))
+      : value
+  }
+  return wrapped as T
+}
+
+export const electronApi = wrapElectronApi(window.electronAPI)

@@ -49,6 +49,19 @@ describe('configured search source parsing with public-shaped fixtures', () => {
     expect(mocks.fetchHtml).toHaveBeenLastCalledWith('https://fixture.invalid/details/1', 10000)
   })
 
+  it('matches multiple classes and an href on the detail element itself', async () => {
+    mocks.fetchHtml.mockResolvedValueOnce(
+      '<div class="item"><h3>Ignore</h3><a href="/wrong">wrong</a></div>' +
+      '<div class="active item"><h3><b>中文</b>资料</h3><a href="/right">details</a></div>',
+    ).mockResolvedValueOnce('<a class="resource" href="https://pan.quark.cn/s/Matched">下载</a>')
+    const results = await searchCrawlerSource({ name: 'Web', platform: 'quark', url: 'https://fixture.invalid/',
+      htmlItem: 'div+item active', htmlTitle: 'h3', htmlUrl: 'a', htmlUrl2: 'a+resource', htmlType: 1,
+    }, '中文')
+    expect(mocks.fetchHtml).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchHtml).toHaveBeenLastCalledWith('https://fixture.invalid/right', 10000)
+    expect(results).toEqual([expect.objectContaining({ title: '中文资料', url: 'https://pan.quark.cn/s/Matched' })])
+  })
+
   it('uses the KK token in JSON requests without duplicating an existing extraction code', async () => {
     mocks.fetchSearchText.mockResolvedValueOnce('{"token":"fixture-token"}').mockResolvedValueOnce(JSON.stringify({ list: [
       { answer: '中文资源 https://pan.baidu.com/s/Fixture?pwd=abcd 提取码：abcd' },

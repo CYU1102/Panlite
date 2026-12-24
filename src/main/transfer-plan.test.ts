@@ -49,7 +49,12 @@ function fixture() {
       return { parentId, files: [...remote.get(account.id)!.values()].filter(file => file.parentId === parentId).map(file => structuredClone(file)), hasMore: incomplete.has(`${account.id}:${parentId}`) }
     },
     mkdir: async (account, parentId, name) => { mutations.push(`mkdir:${account.id}:${name}`); return add(account.id, name, parentId, { isDir: true }) },
-    rename: async () => { throw new Error('Unexpected rename') }, move: async () => { throw new Error('Unexpected move') },
+    rename: async (account, id, name) => {
+      mutations.push(`rename:${id}:${name}`)
+      const file = remote.get(account.id)!.get(id)
+      if (!file) throw new Error('File missing before rename')
+      file.name = name; file.updatedAt++
+    }, move: async () => { throw new Error('Unexpected move') },
     delete: async (account, ids) => { mutations.push(`delete:${ids.join(',')}`); for (const id of ids) remote.get(account.id)!.delete(id) },
     download: async (_account, id, localDir, options) => {
       downloads.push(id)
@@ -133,8 +138,10 @@ describe('saved transfer plans and real SQLite operation-journal execution', () 
     const resolved = ok(await f.service.resolvePreview({ previewId: preview.id, decisions: [{ itemId: item.id, action: 'overwrite' }] })).preview
     expect(resolved.executable).toBe(true)
     await f.execute(plan, resolved)
-    expect(f.uploads).toEqual(['same.txt'])
-    expect(f.mutations[0]).toMatch(/^delete:/)
+    expect(f.uploads).toEqual([expect.stringMatching(/^\.panlite-upload-/)])
+    expect(f.mutations[0]).toMatch(/^upload:/)
+    const published = [...f.remote.get('b')!.values()].find(file => file.name === 'same.txt')!
+    expect(f.bodies.get(published.id)?.toString()).toBe('abc')
   })
   it('rejects a stale preview before enqueue and repeats the check after a queue delay', async () => {
     const f = fixture(), original = f.add('a', 'a.txt'), plan = await f.plan(), preview = await f.preview(plan)
@@ -155,6 +162,13 @@ describe('saved transfer plans and real SQLite operation-journal execution', () 
     const second = await f.preview(plan)
     expect(second.complete).toBe(false); expect(JSON.stringify(second)).not.toContain('PRIVATE-CREDENTIAL')
     expect(f.mutations).toHaveLength(0)
+  })
+  it('rejects overlapping same-account roots before saving', async () => {
+    const f = fixture()
+    const input = { name: '根目录迁移', source: { accountId: 'a', rootId: '0', rootPath: '/' },
+      target: { accountId: 'a', rootId: 'child', rootPath: '/child' }, exclude: [], conflictPolicy: 'rename' as const }
+    expect(await f.service.savePlan(input)).toMatchObject({ success: false, code: 'OVERLAPPING_DIRECTORIES' })
+    expect(await f.service.savePlan({ ...input, target: { ...input.target, accountId: 'b' } })).toMatchObject({ success: true })
   })
   it('detects same-account directory overlap by authoritative recursion despite false UI paths and exclusions', async () => {
     const f = fixture(); f.add('a', 'nested-target', 'source', { id: 'target', isDir: true })
@@ -226,6 +240,91 @@ describe('saved transfer plans and real SQLite operation-journal execution', () 
     await executeTransferPlanTask(f.context(queued.taskId), { service: f.service, tempRoot: f.directory })
     expect(f.uploads).toEqual(['a.txt', 'b.txt'])
   })
+
+  it.each([false, true])('resumes with the verified retained backup after an overwrite (native=%s)', async native => {
+    const f = fixture(), account = native ? 'a' : 'b'
+    f.add('a', 'a-replace.txt', 'source', { content: 'new!', hash: false })
+    f.add(account, 'a-replace.txt', 'target', { content: 'old!', hash: false })
+    f.add('a', 'z-next.txt', 'source')
+    const plan = await f.plan({ sameAccount: native }), preview = await f.preview(plan)
+    const first = ok(await f.service.getPreview({ previewId: preview.id })).items.find(item => item.relativePath === 'a-replace.txt')!
+    const resolved = ok(await f.service.resolvePreview({ previewId: preview.id, decisions: [{ itemId: first.id, action: 'overwrite' }] })).preview
+    const queued = ok(await f.service.executePlan({ planId: plan.id, previewId: resolved.id }))
+    const controller = new AbortController()
+    const context = f.context(queued.taskId, controller, () => {
+      if (f.store.results(queued.run.id).some(item => item.status === 'success')) controller.abort(new Error('pause'))
+    })
+    await expect(executeTransferPlanTask(context, { service: f.service, tempRoot: f.directory })).rejects.toThrow('pause')
+    const saved = f.store.results(queued.run.id).find(item => item.status === 'success')!
+    expect(saved.preserved?.object.name).toMatch(/^\.panlite-preserved-/)
+    expect([...f.remote.get(account)!.values()].some(file => file.id === saved.preserved!.object.fileId)).toBe(true)
+    f.reopen()
+    await executeTransferPlanTask(f.context(queued.taskId), { service: f.service, tempRoot: f.directory })
+    expect(f.store.results(queued.run.id).filter(item => item.status === 'success')).toHaveLength(2)
+    expect([...f.remote.get(account)!.values()].some(file => file.parentId === 'target' && file.name === 'z-next.txt')).toBe(true)
+  })
+  it.each([false, true])('rejects a changed retained backup on resume (native=%s)', async native => {
+    const f = fixture(), account = native ? 'a' : 'b'
+    f.add('a', 'a-replace.txt', 'source', { content: 'new!', hash: false })
+    f.add(account, 'a-replace.txt', 'target', { content: 'old!', hash: false })
+    f.add('a', 'z-next.txt', 'source')
+    const plan = await f.plan({ sameAccount: native }), preview = await f.preview(plan)
+    const first = ok(await f.service.getPreview({ previewId: preview.id })).items.find(item => item.relativePath === 'a-replace.txt')!
+    const resolved = ok(await f.service.resolvePreview({ previewId: preview.id, decisions: [{ itemId: first.id, action: 'overwrite' }] })).preview
+    const queued = ok(await f.service.executePlan({ planId: plan.id, previewId: resolved.id }))
+    const controller = new AbortController()
+    const context = f.context(queued.taskId, controller, () => {
+      if (f.store.results(queued.run.id).some(item => item.status === 'success')) controller.abort(new Error('pause'))
+    })
+    await expect(executeTransferPlanTask(context, { service: f.service, tempRoot: f.directory })).rejects.toThrow('pause')
+    const backup = f.store.results(queued.run.id).find(item => item.status === 'success')!.preserved!
+    f.remote.get(account)!.get(backup.object.fileId)!.updatedAt++
+    await expect(executeTransferPlanTask(f.context(queued.taskId), { service: f.service, tempRoot: f.directory })).rejects.toMatchObject({ code: 'STALE_PREVIEW' })
+    expect([...f.remote.get(account)!.values()].some(file => file.parentId === 'target' && file.name === 'z-next.txt')).toBe(false)
+  })
+  it('does not ignore an unrecorded backup-like object on resume', async () => {
+    const f = fixture(); f.add('a', 'a-replace.txt', 'source', { content: 'new!', hash: false }); f.add('b', 'a-replace.txt', 'target', { content: 'old!', hash: false }); f.add('a', 'z-next.txt')
+    const plan = await f.plan(), preview = await f.preview(plan)
+    const first = ok(await f.service.getPreview({ previewId: preview.id })).items.find(item => item.relativePath === 'a-replace.txt')!
+    const resolved = ok(await f.service.resolvePreview({ previewId: preview.id, decisions: [{ itemId: first.id, action: 'overwrite' }] })).preview
+    const queued = ok(await f.service.executePlan({ planId: plan.id, previewId: resolved.id })), controller = new AbortController()
+    await expect(executeTransferPlanTask(f.context(queued.taskId, controller, () => {
+      if (f.store.results(queued.run.id).some(item => item.status === 'success')) controller.abort(new Error('pause'))
+    }), { service: f.service, tempRoot: f.directory })).rejects.toThrow('pause')
+    f.add('b', '.panlite-preserved-unknown', 'target')
+    await expect(executeTransferPlanTask(f.context(queued.taskId), { service: f.service, tempRoot: f.directory })).rejects.toMatchObject({ code: 'STALE_PREVIEW' })
+  })
+
+
+  it('does not retry backup deletion when its response is lost after staged replacement', async () => {
+    const f = fixture()
+    f.add('a', 'replace.txt', 'source', { content: 'new!' }); f.add('b', 'replace.txt', 'target', { content: 'old!' })
+    const remove = f.adapter.delete
+    f.adapter.delete = async (...args) => { await remove(...args); throw new Error('delete response lost') }
+    const plan = await f.plan(), { result } = await f.execute(plan, await f.preview(plan))
+    expect(result.partial).not.toBe(true)
+    expect(f.mutations.filter(value => value.startsWith('delete:'))).toHaveLength(1)
+    expect([...f.remote.get('b')!.values()].some(file => file.name === 'replace.txt')).toBe(true)
+  })
+
+
+  it.each([false, true])('resumes with retained backup after cleanup fails (native=%s)', async native => {
+    const f = fixture(), account = native ? 'a' : 'b'
+    f.add('a', 'a-replace.txt', 'source', { content: 'new!' })
+    f.add(account, 'a-replace.txt', 'target', { content: 'old!' })
+    f.add('a', 'z-next.txt', 'source')
+    f.adapter.delete = async () => { throw new Error('cleanup failed') }
+    const plan = await f.plan({ sameAccount: native }), preview = await f.preview(plan)
+    const queued = ok(await f.service.executePlan({ planId: plan.id, previewId: preview.id })), controller = new AbortController()
+    await expect(executeTransferPlanTask(f.context(queued.taskId, controller, () => {
+      if (f.store.results(queued.run.id).some(item => item.status === 'success')) controller.abort(new Error('pause'))
+    }), { service: f.service, tempRoot: f.directory })).rejects.toThrow('pause')
+    expect(f.store.results(queued.run.id)[0].preserved).toBeDefined()
+    await executeTransferPlanTask(f.context(queued.taskId), { service: f.service, tempRoot: f.directory })
+    expect(f.store.results(queued.run.id).filter(item => item.status === 'success')).toHaveLength(2)
+    expect([...f.remote.get(account)!.values()].some(file => file.parentId === 'target' && file.name === 'z-next.txt')).toBe(true)
+  })
+
   it('prevents duplicate Execute clicks and editing/deleting a queued plan', async () => {
     const f = fixture(); f.add('a', 'a.txt')
     const plan = await f.plan(), preview = await f.preview(plan)
@@ -261,6 +360,87 @@ describe('saved transfer plans and real SQLite operation-journal execution', () 
     await expect(executeTransferPlanTask(f.context(queued.taskId), { service: f.service, tempRoot: f.directory })).rejects.toMatchObject({ code: 'STALE_PREVIEW' })
     expect(f.mutations).toHaveLength(0); expect(f.remote.get('b')!.has(target.id)).toBe(true)
   })
+  it.each([false, true])('preserves old target bytes when the replacement write fails (native=%s)', async native => {
+    const f = fixture(), account = native ? 'a' : 'b'
+    f.add('a', 'replace.txt', 'source', { content: 'new!' })
+    const target = f.add(account, 'replace.txt', 'target', { content: 'old!' })
+    if (native) f.adapter.copy = async () => { throw new Error('copy rejected before commit') }
+    else f.adapter.upload = async () => ({ success: false, error: 'upload rejected before commit' })
+    const plan = await f.plan({ sameAccount: native }), preview = await f.preview(plan)
+    const { result } = await f.execute(plan, preview)
+    expect(result.partial).toBe(true)
+    expect([...f.remote.get(account)!.values()].some(file => f.bodies.get(file.id)?.toString() === 'old!')).toBe(true)
+    expect(f.mutations.some(mutation => mutation === `delete:${target.id}`)).toBe(false)
+  })
+  it.each([false, true])('deletes the preserved old copy only after confirming new target bytes (native=%s)', async native => {
+    const f = fixture(), account = native ? 'a' : 'b'
+    f.add('a', 'replace.txt', 'source', { content: 'new!' }); f.add(account, 'replace.txt', 'target', { content: 'old!' })
+    const remove = f.adapter.delete
+    f.adapter.delete = async (...args) => {
+      const published = [...f.remote.get(account)!.values()].find(file => file.parentId === 'target' && file.name === 'replace.txt')!
+      expect(f.bodies.get(published.id)?.toString()).toBe('new!')
+      await remove(...args)
+    }
+    const plan = await f.plan({ sameAccount: native }), { result } = await f.execute(plan, await f.preview(plan))
+    expect(result.partial).not.toBe(true)
+    expect([...f.remote.get(account)!.values()].filter(file => file.parentId === 'target')).toEqual([expect.objectContaining({ name: 'replace.txt' })])
+  })
+  it('keeps the old target when staged upload returns contradictory same-length official content evidence', async () => {
+    const f = fixture()
+    f.add('a', 'replace.txt', 'source', { content: 'new!' })
+    const old = f.add('b', 'replace.txt', 'target', { content: 'old!' }), upload = f.adapter.upload!
+    f.adapter.upload = async (...args) => {
+      const result = await upload(...args)
+      f.remote.get('b')!.get(result.fileId!)!.raw!.etag = md5(Buffer.from('evil'))
+      return result
+    }
+    const plan = await f.plan(), { result } = await f.execute(plan, await f.preview(plan))
+    expect(result.partial).toBe(true)
+    expect(f.remote.get('b')!.get(old.id)).toMatchObject({ name: 'replace.txt' })
+    expect(f.mutations.some(value => value.startsWith('delete:'))).toBe(false)
+  })
+  it.each([false, true])('keeps confirmed replacement successful when old-copy cleanup fails (native=%s)', async native => {
+    const f = fixture(), account = native ? 'a' : 'b'
+    f.add('a', 'replace.txt', 'source', { content: 'new!' }); f.add(account, 'replace.txt', 'target', { content: 'old!' })
+    f.adapter.delete = async () => { throw new Error('cleanup failed') }
+    const plan = await f.plan({ sameAccount: native }), { result } = await f.execute(plan, await f.preview(plan))
+    expect(result.partial).not.toBe(true)
+    const targets = [...f.remote.get(account)!.values()].filter(file => file.parentId === 'target')
+    expect(targets.some(file => file.name === 'replace.txt' && f.bodies.get(file.id)?.toString() === 'new!')).toBe(true)
+    expect(targets.some(file => file.name.startsWith('.panlite-preserved-') && f.bodies.get(file.id)?.toString() === 'old!')).toBe(true)
+  })
+  it.each([false, true])('preserves old bytes when no comparable content hash is available (native=%s)', async native => {
+    const f = fixture(), account = native ? 'a' : 'b'
+    f.add('a', 'replace.txt', 'source', { content: 'new!', hash: false }); f.add(account, 'replace.txt', 'target', { content: 'old!' })
+    const plan = await f.plan({ sameAccount: native }), preview = await f.preview(plan)
+    const item = ok(await f.service.getPreview({ previewId: preview.id })).items[0]
+    const resolved = ok(await f.service.resolvePreview({ previewId: preview.id, decisions: [{ itemId: item.id, action: 'overwrite' }] })).preview
+    const { result } = await f.execute(plan, resolved)
+    expect(result.partial).not.toBe(true)
+    const files = [...f.remote.get(account)!.values()].filter(file => file.parentId === 'target')
+    expect(files.some(file => file.name === 'replace.txt' && f.bodies.get(file.id)?.toString() === 'new!')).toBe(true)
+    expect(files.some(file => file.name.startsWith('.panlite-preserved-') && f.bodies.get(file.id)?.toString() === 'old!')).toBe(true)
+  })
+  it('preserves old bytes if native copy commits but loses its response, without replaying the write', async () => {
+    const f = fixture(); f.add('a', 'replace.txt', 'source', { content: 'new!' }); f.add('a', 'replace.txt', 'target', { content: 'old!' })
+    const copy = f.adapter.copy!
+    f.adapter.copy = async (...args) => { await copy(...args); throw new Error('copy response lost after commit') }
+    const plan = await f.plan({ sameAccount: true }), preview = await f.preview(plan), queued = ok(await f.service.executePlan({ planId: plan.id, previewId: preview.id }))
+    const result = await executeTransferPlanTask(f.context(queued.taskId), { service: f.service, tempRoot: f.directory })
+    expect(result.partial).toBe(true)
+    expect([...f.remote.get('a')!.values()].some(file => file.name.startsWith('.panlite-preserved-') && f.bodies.get(file.id)?.toString() === 'old!')).toBe(true)
+    await expect(executeTransferPlanTask(f.context(queued.taskId), { service: f.service, tempRoot: f.directory })).rejects.toMatchObject({ code: 'STALE_PREVIEW' })
+    expect(f.copies).toHaveLength(1)
+  })
+  it('keeps original bytes when native replacement is cancelled after preserving the old name', async () => {
+    const f = fixture(); f.add('a', 'replace.txt', 'source', { content: 'new!' }); f.add('a', 'replace.txt', 'target', { content: 'old!' })
+    const controller = new AbortController(), rename = f.adapter.rename
+    f.adapter.rename = async (...args) => { await rename(...args); controller.abort(new Error('cancel during native overwrite')) }
+    const plan = await f.plan({ sameAccount: true }), preview = await f.preview(plan), queued = ok(await f.service.executePlan({ planId: plan.id, previewId: preview.id }))
+    await expect(executeTransferPlanTask(f.context(queued.taskId, controller), { service: f.service, tempRoot: f.directory })).rejects.toThrow('cancel during native overwrite')
+    expect([...f.remote.get('a')!.values()].some(file => file.name.startsWith('.panlite-preserved-') && f.bodies.get(file.id)?.toString() === 'old!')).toBe(true)
+    expect(f.copies).toHaveLength(0)
+  })
   it('does not mark a placeholder or contradictory remote ID as a successful result', async () => {
     const f = fixture(); f.add('a', 'a.txt')
     const upload = f.adapter.upload!
@@ -294,6 +474,32 @@ describe('saved transfer plans and real SQLite operation-journal execution', () 
     expect(f.store.getPlan(plan.id)).toMatchObject({ status: 'draft' })
     expect(f.store.getPlan(other.id)).toMatchObject({ status: 'draft' })
     expect(f.store.listRuns(plan.id)[0]).toMatchObject({ status: 'failed' })
+  })
+  it('updates run counters atomically across item retries and rejects stale owners', async () => {
+    const f = fixture(), plan = await f.plan(), preview = await f.preview(plan)
+    const run = f.store.createRun(preview)
+    f.store.claimRun(run.id, 'task-for-counter-test', 'owner-token')
+    const item = { itemId: 'one', relativePath: 'a.txt', outputPath: 'a.txt', status: 'failed' as const, updatedAt: 1 }
+    f.store.putResult(run.id, item, 'owner-token')
+    f.store.putResult(run.id, item, 'owner-token')
+    expect(f.store.getRun(run.id)).toMatchObject({ failed: 1, succeeded: 0 })
+    f.store.putResult(run.id, { ...item, status: 'success' }, 'owner-token')
+    expect(f.store.getRun(run.id)).toMatchObject({ failed: 0, succeeded: 1 })
+    expect(() => f.store.putResult(run.id, { ...item, status: 'uncertain' }, 'stale-token')).toThrow('TASK_SUPERSEDED')
+    expect(f.store.getRun(run.id)).toMatchObject({ failed: 0, succeeded: 1, uncertain: 0 })
+    expect(f.store.results(run.id)).toMatchObject([{ itemId: 'one', status: 'success' }])
+  })
+  it('keeps full run summaries bounded while processing many skipped items', async () => {
+    const f = fixture()
+    for (let index = 0; index < 50; index++) {
+      f.add('a', `${index}.txt`, 'source', { content: 'same' })
+      f.add('b', `${index}.txt`, 'target', { content: 'same' })
+    }
+    const plan = await f.plan(), preview = await f.preview(plan)
+    const summaries = vi.spyOn(f.store, 'summarizeRun')
+    const { run } = await f.execute(plan, preview)
+    expect(f.store.getRun(run.id)).toMatchObject({ skipped: 50, succeeded: 0 })
+    expect(summaries).toHaveBeenCalledTimes(2)
   })
   it('implements 1000-file repeated migration: zero unchanged uploads, then only ten changed uploads', async () => {
     const f = fixture(), source: FileItem[] = []

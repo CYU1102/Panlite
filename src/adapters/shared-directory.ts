@@ -7,21 +7,29 @@ export class SharedDirectoryPages {
   private pages = 0
   private total?: number
 
+  constructor(private readonly label = '分享目录', private readonly zeroTotalUnknown = false) {}
+
   accept(ids: string[], pageSize: number, metadata?: { _total?: number; _size?: number }): boolean {
-    if (++this.pages > 1000) throw new Error('分享目录分页超过安全上限，请缩小订阅范围')
-    if (ids.length > pageSize || (metadata?._size !== undefined && metadata._size !== pageSize)) throw new Error('分享目录分页大小与请求不一致，请重新检查')
+    if (++this.pages > 1000) throw new Error(`${this.label}分页超过安全上限，请缩小范围`)
+    if (ids.length > pageSize || (metadata?._size !== undefined && metadata._size !== pageSize)) throw new Error(`${this.label}分页大小与请求不一致，请重新检查`)
     if (ids.some(id => !id || this.seen.has(id)) || new Set(ids).size !== ids.length) {
-      throw new Error('分享目录分页重复或文件标识无效，请稍后重新检查')
+      throw new Error(`${this.label}分页重复或文件标识无效，请稍后重新检查`)
     }
     ids.forEach(id => this.seen.add(id))
     this.count += ids.length
-    const total = metadata?._total
-    if (total !== undefined) {
-      if (!Number.isSafeInteger(total) || total < 0 || (this.total !== undefined && total !== this.total)) {
-        throw new Error('分享目录在分页期间发生变化，请重新检查')
+    const declaredTotal = metadata?._total
+    // Native Quark/UC listings use zero as an unknown-total sentinel. Shared
+    // directories keep their stricter contract unless explicitly opted in.
+    if (declaredTotal !== undefined && !(this.zeroTotalUnknown && declaredTotal === 0)) {
+      if (!Number.isSafeInteger(declaredTotal) || declaredTotal < 0 || (this.total !== undefined && declaredTotal !== this.total)) {
+        throw new Error(`${this.label}在分页期间发生变化，请重新检查`)
       }
-      this.total = total
-      if (this.count > total || (ids.length < pageSize && this.count < total)) throw new Error('分享目录分页不完整，请重新检查')
+      this.total = declaredTotal
+    }
+    // A later page omitting metadata cannot erase a previously known total.
+    const total = this.total
+    if (total !== undefined) {
+      if (this.count > total || (ids.length < pageSize && this.count < total)) throw new Error(`${this.label}分页不完整，请重新检查`)
       return this.count < total
     }
     return ids.length === pageSize

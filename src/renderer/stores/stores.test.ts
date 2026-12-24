@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { DriveAccount } from '@shared/types'
 
-const api = vi.hoisted(() => ({ listAccounts: vi.fn(), deleteAccount: vi.fn(), getSetting: vi.fn(), setSetting: vi.fn() }))
+const api = vi.hoisted(() => ({ listAccounts: vi.fn(), checkAccount: vi.fn(), deleteAccount: vi.fn(), getSetting: vi.fn(), setSetting: vi.fn() }))
 vi.mock('../api/ipc', () => ({ electronApi: api }))
 import { useAccountStore } from './account'
 import { useAppStore } from './app'
@@ -27,6 +27,29 @@ it('clears the active account only after its deletion succeeds', async () => {
 it('releases loading state after a rejected account query', async () => {
   api.listAccounts.mockRejectedValueOnce(new Error('fixture failure')); const store = useAccountStore()
   await expect(store.fetchAccounts()).rejects.toThrow('fixture failure'); expect(store.loading).toBe(false)
+})
+
+it('keeps a check result and deletion when an older account snapshot arrives', async () => {
+  const store = useAccountStore(), app = useAppStore()
+  const removed = { ...account, id: 'removed' }
+  const added = { ...account, id: 'added' }
+  store.accounts = [Object.freeze({ ...account }), removed]
+  app.setAccount(Object.freeze({ ...account }))
+  app.navigateTo('folder', 'folder')
+  let resolveList!: (value: unknown) => void
+  api.listAccounts.mockReturnValueOnce(new Promise(resolve => { resolveList = resolve }))
+  const list = store.fetchAccounts()
+  api.checkAccount.mockResolvedValueOnce({ success: false, status: 'error', lastCheckAt: 42, error: 'offline' })
+  await store.checkAccount(account.id)
+  api.deleteAccount.mockResolvedValueOnce({ success: true })
+  await store.deleteAccount(removed.id)
+  resolveList({ success: true, accounts: [{ ...account }, removed, added] })
+  await list
+
+  const checked = { ...account, status: 'error', lastCheckAt: 42 }
+  expect(store.accounts).toEqual([checked, added])
+  expect(app.currentAccount).toEqual(checked)
+  expect(app.currentPath).toBe('folder')
 })
 
 it('restores and persists the selected theme', async () => {

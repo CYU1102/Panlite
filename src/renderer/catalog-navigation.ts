@@ -1,4 +1,5 @@
 import type { CatalogApi, CatalogEntry } from '@shared/catalog'
+import type { FileListResponse } from '@shared/file-search'
 import type { DriveAccount, FileItem } from '@shared/types'
 
 export interface CatalogLocation { account: Omit<DriveAccount, 'credential'>; entry: CatalogEntry }
@@ -26,7 +27,7 @@ export async function resolveCatalogLocation(
 /** A failed live read must not silently turn a catalog link into stale actions. */
 export function confirmCatalogLocation(
   entry: Pick<CatalogEntry, 'accountId' | 'fileId' | 'parentId'>,
-  result: { success: boolean; cached?: boolean; hasMore?: boolean; files: FileItem[] },
+  result: FileListResponse,
 ): FileItem[] {
   if (!result.success || result.cached || result.hasMore) throw new Error('无法在线确认目标文件，请重新连接账号后再试')
   const target = result.files.find(item => item.id === entry.fileId && item.accountId === entry.accountId)

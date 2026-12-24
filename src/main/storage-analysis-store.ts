@@ -120,9 +120,15 @@ export class StorageAnalysisStore {
     const { clause, values } = selection(query)
     // Each file propagates once to each ancestor by compound identity; UNION also terminates malformed cycles.
     // Roots can lack a catalog entry because the catalog indexes children rather than the selected root itself.
-    const scopes = this.catalog.listScopes().filter(scope => (!query.accountIds?.length || query.accountIds.includes(scope.accountId)) && (!query.scopeIds?.length || query.scopeIds.includes(scope.id)))
     const directorySelection = selection({ ...query, fileTypes: undefined })
-    const rootIds = scopes.map(scope => scope.id)
+    const roots: string[] = []
+    const rootParams: string[] = []
+    for (const [column, ids] of [['s.account_id', query.accountIds], ['s.id', query.scopeIds]] as const) {
+      if (!ids?.length) continue
+      roots.push(`${column} IN (${ids.map(() => '?').join(',')})`)
+      rootParams.push(...ids)
+    }
+    const rootWhere = roots.length ? `WHERE ${roots.join(' AND ')}` : ''
     const cte = `WITH RECURSIVE selected AS (SELECT e.* FROM catalog_entries e WHERE ${clause}),
       ancestors(account_id,file_id,directory_id,size) AS (
         SELECT account_id,file_id,parent_id,size FROM selected WHERE is_dir=0
@@ -130,13 +136,12 @@ export class StorageAnalysisStore {
           WHERE e.account_id=a.account_id AND e.file_id=a.directory_id AND e.is_dir=1 AND e.parent_id<>e.file_id
       ), directories AS (
         SELECT e.account_id,e.file_id directory_id,e.name,e.path,0 isScopeRoot FROM catalog_entries e WHERE ${directorySelection.clause} AND e.is_dir=1
-        UNION ALL SELECT s.account_id,s.root_id,s.root_path,s.root_path,1 FROM catalog_scopes s
-          WHERE s.id IN (${rootIds.length ? rootIds.map(() => '?').join(',') : 'NULL'})
+        UNION ALL SELECT s.account_id,s.root_id,s.root_path,s.root_path,1 FROM catalog_scopes s ${rootWhere}
       ), unique_dirs AS (
         SELECT account_id,directory_id,MIN(name) name,MIN(path) path,MAX(isScopeRoot) isScopeRoot FROM directories GROUP BY account_id,directory_id
       ), sizes AS (SELECT account_id,directory_id,SUM(size) bytes,COUNT(*) fileCount FROM ancestors GROUP BY account_id,directory_id)
     `
-    const params = [...values, ...directorySelection.values, ...rootIds], page = query.page ?? 1, pageSize = query.pageSize ?? 50
+    const params = [...values, ...directorySelection.values, ...rootParams], page = query.page ?? 1, pageSize = query.pageSize ?? 50
     const total = (this.db.prepare(`${cte} SELECT COUNT(*) total FROM unique_dirs`).get(...params) as { total: number }).total
     const items = this.db.prepare(`${cte} SELECT d.account_id accountId,d.directory_id fileId,d.name,d.path,d.isScopeRoot,
       a.nickname accountNickname,COALESCE(s.bytes,0) bytes,COALESCE(s.fileCount,0) fileCount

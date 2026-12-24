@@ -44,6 +44,13 @@ export interface DriveAccount {
   membership?: MembershipInfo
 }
 
+export interface AccountCheckResult {
+  success: boolean
+  status?: AccountStatus
+  lastCheckAt?: number
+  error?: string
+}
+
 export interface FileItem {
   id: string
   path?: string
@@ -388,6 +395,15 @@ export interface CloudTransferParams {
 export interface QuotaInfo {
   used: number       // 已用字节数
   total: number      // 总容量字节数（0 表示无限/未知）
+}
+
+export interface AccountQuotaItem {
+  accountId: string
+  platform: Platform
+  nickname: string
+  quota: QuotaInfo | null
+  membership?: MembershipInfo | null
+  error?: string
 }
 
 // ---- Archive types ----

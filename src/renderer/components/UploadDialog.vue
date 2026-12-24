@@ -258,7 +258,7 @@ function onClose() {
 <style scoped>
 .target-info {
   padding: 12px 16px;
-  background: #f5f7fa;
+  background: var(--pl-surface-subtle);
   border-radius: 8px;
   margin-bottom: 16px;
 }
@@ -268,7 +268,7 @@ function onClose() {
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  color: #606266;
+  color: var(--pl-text-secondary);
 }
 
 .target-item + .target-item {
@@ -276,11 +276,11 @@ function onClose() {
 }
 
 .target-label {
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .target-value {
-  color: #303133;
+  color: var(--pl-text);
   font-weight: 500;
 }
 
@@ -295,11 +295,11 @@ function onClose() {
 }
 
 .drop-zone {
-  border: 2px dashed #dcdfe6;
+  border: 2px dashed var(--pl-border);
   border-radius: 12px;
   padding: 40px;
   text-align: center;
-  color: #909399;
+  color: var(--pl-text-muted);
   transition: all 0.3s;
   cursor: pointer;
 }
@@ -310,9 +310,9 @@ function onClose() {
 }
 
 .drop-zone.drag-over {
-  border-color: #409eff;
+  border-color: var(--pl-primary);
   background: #ecf5ff;
-  color: #409eff;
+  color: var(--pl-primary);
 }
 
 .drop-zone svg {
@@ -334,7 +334,7 @@ function onClose() {
   align-items: center;
   margin-bottom: 12px;
   font-size: 13px;
-  color: #606266;
+  color: var(--pl-text-secondary);
 }
 
 .file-item {
@@ -342,7 +342,7 @@ function onClose() {
   align-items: center;
   gap: 12px;
   padding: 8px 0;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--pl-surface-subtle);
 }
 
 .file-icon {
@@ -358,7 +358,7 @@ function onClose() {
 .file-name {
   display: block;
   font-size: 13px;
-  color: #303133;
+  color: var(--pl-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -366,7 +366,7 @@ function onClose() {
 
 .file-size {
   font-size: 12px;
-  color: #909399;
+  color: var(--pl-text-muted);
 }
 
 .options {
@@ -378,7 +378,7 @@ function onClose() {
 
 .option-label {
   font-size: 13px;
-  color: #606266;
+  color: var(--pl-text-secondary);
 }
 /* Light workflow layout */
 .target-info {

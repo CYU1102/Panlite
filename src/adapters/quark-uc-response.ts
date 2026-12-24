@@ -15,7 +15,9 @@ export function parseQuarkUcResponse(text: string, status: number, url: URL, met
   const rawCode = data?.code
   const code = typeof rawCode === 'number' && Number.isFinite(rawCode) ? String(rawCode)
     : typeof rawCode === 'string' && /^[\w.-]{1,32}$/.test(rawCode) ? rawCode : undefined
-  const businessFailure = rawCode !== undefined && rawCode !== 0 && rawCode !== '0'
+  const isOkCode = rawCode === undefined || rawCode === 0 || rawCode === '0'
+    || (typeof rawCode === 'string' && rawCode.toUpperCase() === 'OK')
+  const businessFailure = !isOkCode || data?.success === false
   if (status >= 400 || !data || businessFailure || (typeof data.status === 'number' && data.status >= 400)) {
     const label = platform === 'quark' ? 'Quark' : 'UC'
     const message = diagnosticMessage(data?.message)

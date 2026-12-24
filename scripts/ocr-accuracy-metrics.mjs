@@ -7,6 +7,7 @@ function editDistance(expected, actual) {
   }
   return previous[actual.length]
 }
+
 export function textMetrics(truth, recognized) {
   // Normalize only platform line endings. Do not repair case, punctuation, O/0 or I/1.
   const expected = truth.replace(/\r\n?/g, '\n').trimEnd()

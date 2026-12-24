@@ -54,6 +54,27 @@ export interface AiCloudImportRequest {
   fileName: string
 }
 
+/** 下载单个网盘文件到独立的 AI 临时目录，供首次导入和 24h 后重建索引复用 */
+export async function downloadAiCloudFile(accountId: string, fileId: string, rawFileName?: string): Promise<string> {
+  cleanupStaleDownloads()
+  const row = getAccountById(String(accountId || ''))
+  const account = row ? toDriveAccount(row) : null
+  if (!account) throw new Error(`账号不存在或已被删除：${accountId}`)
+  const adapter = getAdapter(account.platform)
+  if (!adapter.download) throw new Error(`平台 ${account.platform} 暂不支持下载`)
+  const fileName = path.basename(String(rawFileName || `cloud-${fileId}`))
+  let requestDir = ''
+  try {
+    requestDir = fs.mkdtempSync(path.join(cloudDownloadDir(), 'item-'))
+    const result = await adapter.download(account, String(fileId), requestDir, { fileName })
+    if (!result.success || !result.localPath) throw new Error(result.error || '下载失败')
+    return result.localPath
+  } catch (error) {
+    if (requestDir) fs.rmSync(requestDir, { recursive: true, force: true })
+    throw error
+  }
+}
+
 /** 从网盘下载文件到临时目录并导入 AI 工作台；重复内容会自动复用现有索引 */
 export async function importAiCloudFiles(requests: AiCloudImportRequest[]): Promise<{ success: boolean; documents: AiDocument[]; taskIds: string[]; error?: string }> {
   if (!Array.isArray(requests) || requests.length === 0) {
@@ -62,42 +83,22 @@ export async function importAiCloudFiles(requests: AiCloudImportRequest[]): Prom
   if (requests.length > MAX_CLOUD_IMPORT_FILES) {
     return { success: false, documents: [], taskIds: [], error: `一次最多导入 ${MAX_CLOUD_IMPORT_FILES} 个网盘文件` }
   }
-  cleanupStaleDownloads()
 
-  const dir = cloudDownloadDir()
   const inputs: Array<{ localPath: string; fileName?: string; sourceAccountId?: string; sourceFileId?: string }> = []
   const errors: string[] = []
 
   for (const request of requests) {
-    const row = getAccountById(String(request.accountId || ''))
-    const account = row ? toDriveAccount(row) : null
-    if (!account) {
-      errors.push(`账号不存在：${request.accountId}`)
-      continue
-    }
-    const adapter = getAdapter(account.platform)
-    if (!adapter.download) {
-      errors.push(`平台 ${account.platform} 暂不支持下载`)
-      continue
-    }
     const fileName = path.basename(String(request.fileName || `cloud-${request.fileId}`))
-    // Keep each download in its own directory.  Two accounts can expose the
-    // same filename; sharing one directory would make the later download
-    // overwrite the bytes that the earlier document is meant to index.
-    let requestDir = ''
     try {
-      requestDir = fs.mkdtempSync(path.join(dir, 'item-'))
-      const result = await adapter.download(account, String(request.fileId), requestDir, { fileName })
-      if (!result.success || !result.localPath) throw new Error(result.error || '下载失败')
+      const localPath = await downloadAiCloudFile(String(request.accountId || ''), String(request.fileId), fileName)
       inputs.push({
-        localPath: result.localPath,
+        localPath,
         fileName,
-        sourceAccountId: account.id,
+        sourceAccountId: String(request.accountId || ''),
         sourceFileId: String(request.fileId),
       })
     } catch (error) {
       errors.push(`${fileName}：${error instanceof Error ? error.message : String(error)}`)
-      if (requestDir) fs.rmSync(requestDir, { recursive: true, force: true })
     }
   }
 

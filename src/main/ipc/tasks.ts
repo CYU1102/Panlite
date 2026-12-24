@@ -1,7 +1,9 @@
 import { IPC_CHANNELS } from '../../shared/constants'
-import { getAllTasks, getTaskById, getRecentLogs, getLogsByTaskId, deleteTaskById } from '../db'
+import { getTaskById, getRecentLogs, getLogsByTaskId, deleteTaskById } from '../db'
 import { retryTask, cancelTask, pauseTask, resumeTask, refreshTaskScheduling } from '../task-runner'
-import { taskScheduleInfo, saveTaskSchedule } from '../task-scheduling'
+import { saveTaskSchedule } from '../task-scheduling'
+import { readTaskList } from '../task-list'
+import { publishTaskListChange } from '../task-list-events'
 import { TASK_SCHEDULE_CHANNEL } from '../../shared/task-scheduling'
 import type { IpcRegistrar } from './types'
 
@@ -10,30 +12,15 @@ export function registerTasksIpcHandlers(ipcMain: IpcRegistrar): void {
     try {
       const result = saveTaskSchedule(taskId, schedule)
       refreshTaskScheduling()
+      publishTaskListChange(taskId)
       return { success: true, schedule: result }
     } catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) } }
   })
   // ---- Task handlers ----
 
-  ipcMain.handle(IPC_CHANNELS.TASK_LIST, async () => {
+  ipcMain.handle(IPC_CHANNELS.TASK_LIST, async (_event, query?: unknown) => {
     try {
-      const tasks = getAllTasks().map((task) => ({
-        id: task.id,
-        accountId: task.account_id,
-        platform: task.platform,
-        taskType: task.task_type,
-        title: task.title,
-        payload: JSON.parse(task.payload || '{}'),
-        status: task.status,
-        progress: task.progress,
-        retryCount: task.retry_count,
-        errorMessage: task.error_message || undefined,
-        createdAt: task.created_at,
-        updatedAt: task.updated_at,
-        finishedAt: task.finished_at || undefined,
-        schedule: taskScheduleInfo(task),
-      }))
-      return { success: true, tasks }
+      return readTaskList(query)
     } catch (err) {
       return { success: false, error: String(err) }
     }

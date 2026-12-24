@@ -92,4 +92,118 @@ describe('Xunlei actual adapter file operations', () => {
     await expect(adapter.listFiles(current, '0')).rejects.toThrow(/列表.*无效/)
     expect(await adapter.checkLogin(current)).toBe(false)
   })
+
+  it('omits browser captcha_sign when initializing captcha token for QR OAuth accounts', async () => {
+    const qrAccount: DriveAccount = {
+      id: `xunlei-qr-${++sequence}`,
+      platform: 'xunlei',
+      nickname: 'qr-user',
+      loginType: 'oauth',
+      credential: {
+        clientId: 'XW5SkOhLDjnOZP7J',
+        accessToken: 'qr-access',
+        refreshToken: 'qr-refresh',
+        userId: '910902301',
+        expiresAt: Date.now() + 3600_000,
+      },
+      status: 'active',
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    replies.push({ status: 200, body: { id: '910902301', name: '198****1638' } })
+    expect(await new XunleiAdapter().checkLogin(qrAccount)).toBe(true)
+    const captchaBody = JSON.parse(String(network.fetch.mock.calls[0][1].body))
+    expect(captchaBody.client_id).toBe('XW5SkOhLDjnOZP7J')
+    expect(captchaBody.meta).toEqual({ user_id: '910902301' })
+  })
+
+  it('turns QR captcha_invalid errors into an actionable browser-login hint', async () => {
+    const qrAccount: DriveAccount = {
+      id: `xunlei-qr-captcha-${++sequence}`,
+      platform: 'xunlei',
+      nickname: 'qr-user',
+      loginType: 'oauth',
+      credential: {
+        clientId: 'XW5SkOhLDjnOZP7J',
+        accessToken: 'qr-access',
+        refreshToken: 'qr-refresh',
+        userId: '910902301',
+        expiresAt: Date.now() + 3600_000,
+      },
+      status: 'active',
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    replies.push({ status: 400, body: { error: 'captcha_invalid', error_description: '验证码无效' } })
+    await expect(new XunleiAdapter().listFiles(qrAccount, '0')).rejects.toThrow(/重新扫码登录/)
+  })
+
+  it('uses browser drive API and captcha_sign for new QR OAuth accounts (Xqp0kJBXWhwaTpB6)', async () => {
+    const modernQrAccount: DriveAccount = {
+      id: `xunlei-modern-qr-${++sequence}`,
+      platform: 'xunlei',
+      nickname: 'modern-qr-user',
+      loginType: 'oauth',
+      credential: {
+        clientId: 'Xqp0kJBXWhwaTpB6',
+        accessToken: 'modern-qr-access',
+        refreshToken: 'modern-qr-refresh',
+        userId: '910902301',
+        expiresAt: Date.now() + 3600_000,
+      },
+      status: 'active',
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    replies.push({ status: 200, body: { files: [file('from-qr')], next_page_token: '' } })
+    const result = await new XunleiAdapter().listFiles(modernQrAccount, '0')
+    expect(result.files.map(item => item.id)).toEqual(['from-qr'])
+    expect(new URL(requests[0].url).origin).toBe('https://api-pan.xunlei.com')
+    const captchaBody = JSON.parse(String(network.fetch.mock.calls[0][1].body))
+    expect(captchaBody.client_id).toBe('Xqp0kJBXWhwaTpB6')
+    expect(captchaBody.meta.captcha_sign).toBeTruthy()
+  })
+
+  it('refreshes browser OAuth accounts with refresh_token when restoring without expiresAt', async () => {
+    const browserAccount: DriveAccount = {
+      id: `xunlei-browser-refresh-${++sequence}`,
+      platform: 'xunlei',
+      nickname: 'web-user',
+      loginType: 'oauth',
+      credential: {
+        accessToken: 'stale-access',
+        refreshToken: 'browser-refresh-1',
+        userId: 'user-web-1',
+      },
+      status: 'active',
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    const onRefreshed = vi.fn()
+    network.fetch
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        access_token: 'fresh-access',
+        refresh_token: 'browser-refresh-2',
+        expires_in: 7200,
+        user_id: 'user-web-1',
+      })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ captcha_token: 'captcha-fixture', expires_in: 3600 })))
+    replies.push({ status: 200, body: { files: [file('ok')], next_page_token: '' } })
+
+    const adapter = new XunleiAdapter()
+    adapter.setCredentialRefreshHandler(onRefreshed)
+    const result = await adapter.listFiles(browserAccount, '0')
+    expect(result.files.map(item => item.id)).toEqual(['ok'])
+    const refreshReq = JSON.parse(String(network.fetch.mock.calls[0][1].body))
+    expect(refreshReq).toMatchObject({
+      grant_type: 'refresh_token',
+      refresh_token: 'browser-refresh-1',
+      client_id: 'Xqp0kJBXWhwaTpB6',
+    })
+    expect(onRefreshed).toHaveBeenCalledWith(browserAccount.id, expect.objectContaining({
+      accessToken: 'fresh-access',
+      refreshToken: 'browser-refresh-2',
+      userId: 'user-web-1',
+    }))
+  })
 })

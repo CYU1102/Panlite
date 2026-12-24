@@ -71,6 +71,7 @@ function toDriveAccount(row: DbAccount): DriveAccount {
 
 function showMainWindow(): BrowserWindow {
   if (!mainWindow || mainWindow.isDestroyed()) attachMainWindow(createMainWindow())
+  if (startupBenchmark) return mainWindow!
   if (mainWindow!.isMinimized()) mainWindow!.restore()
   mainWindow!.show()
   mainWindow!.focus()
@@ -226,8 +227,10 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
     return scheduler.execute(context)
   })
   // Resume any pending tasks from previous session
-  await recoverFileBackupJobs()
-  resumePendingTasks()
+  if (!startupBenchmark) {
+    await recoverFileBackupJobs()
+    resumePendingTasks()
+  }
 
   // Create main window
   startupReady = true

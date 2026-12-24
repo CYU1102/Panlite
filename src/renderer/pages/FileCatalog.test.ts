@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { CatalogEntry, CatalogQuery, CatalogScope } from '@shared/catalog'
 
@@ -39,9 +40,9 @@ beforeEach(() => {
   api.resolveEntry.mockResolvedValue({ success: true, entry: rowA })
   navigation.push.mockResolvedValue(undefined)
 })
-afterEach(() => { wrapper?.unmount(); wrapper = undefined })
+afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.useRealTimers() })
 
-async function render() { wrapper = mount(FileCatalog); await flushPromises(); return wrapper }
+async function render() { wrapper = mount(FileCatalog, { global: { plugins: [createPinia()] } }); await flushPromises(); return wrapper }
 function button(view: VueWrapper, text: string) { const match = view.findAll('button').find(control => control.text() === text); if (!match) throw new Error(`Button not found: ${text}`); return match }
 
 it('builds bounded IPC queries from visible filters and reads one page at a time', async () => {
@@ -80,6 +81,49 @@ it('does not let a late query replace newer search results', async () => {
   expect(view.get('tbody').text()).not.toContain('项目报告.pdf')
 })
 
+it('clears an incompatible scope in the draft and ignores a location from the old applied search', async () => {
+  api.listScopes.mockResolvedValue({ success: true, scopes: [
+    scope('work', 'completed'), { ...scope('personal', 'completed'), accountId: 'account-b', accountNickname: '个人盘' },
+  ] })
+  const view = await render()
+  await button(view, '筛选').trigger('click')
+  const account = view.get('select[aria-label="来源账号"]')
+  const range = view.get('select[aria-label="索引范围"]')
+  await account.setValue('account-a')
+  await range.setValue('work')
+  await view.get('form.search-panel').trigger('submit'); await flushPromises()
+  const location = deferred<unknown>()
+  api.resolveEntry.mockReturnValueOnce(location.promise)
+  await view.findAll('.locate-cell button')[0].trigger('click')
+  await account.setValue('account-b')
+  expect(range.findAll('option').map(option => option.attributes('value'))).toEqual(['', 'personal'])
+  expect(range.element).toHaveProperty('value', '')
+  await button(view, '刷新结果').trigger('click'); await flushPromises()
+  expect(api.search).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['account-a'], scopeIds: ['work'] }))
+
+  await view.get('form.search-panel').trigger('submit'); await flushPromises()
+  expect(api.search).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['account-b'], page: 1 }))
+  expect(api.search.mock.lastCall?.[0]).not.toHaveProperty('scopeIds')
+  location.resolve({ success: true, entry: rowA }); await flushPromises()
+  expect(navigation.push).not.toHaveBeenCalled()
+})
+
+it('refreshes the applied search when a scan completes during a pending query', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const view = await render(), old = deferred<unknown>()
+  api.search.mockReturnValueOnce(old.promise)
+  await view.get('input[aria-label="文件名称"]').setValue('报告')
+  await view.get('form.search-panel').trigger('submit')
+  api.listScopes.mockResolvedValueOnce({ success: true, scopes: [scope('running', 'completed'), scope('paused', 'paused'), scope('completed', 'completed')] })
+  api.search.mockResolvedValueOnce({ success: true, entries: [rowB], total: 1, page: 1, pageSize: 50 })
+
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(api.search).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '报告', page: 1 }))
+  old.resolve({ success: true, entries: [rowA], total: 1, page: 1, pageSize: 50 }); await flushPromises()
+  expect(view.get('tbody').text()).toContain('个人笔记.pdf')
+  expect(view.get('tbody').text()).not.toContain('项目报告.pdf')
+})
+
 it('shows scan failures and sends pause, resume, and rescan only to their selected scope', async () => {
   const view = await render()
   await button(view, '暂停').trigger('click'); await flushPromises()
@@ -91,7 +135,7 @@ it('shows scan failures and sends pause, resume, and rescan only to their select
   await completed.findAll('button').find(control => control.text() === '重新扫描')!.trigger('click'); await flushPromises()
   expect(api.startScan).toHaveBeenCalledExactlyOnceWith('completed')
   expect(view.text()).toContain('账号已过期，请重新登录')
-  expect(view.text()).toContain('上次完整完成')
+  expect(view.text()).toContain('上次扫完')
 })
 
 it('keeps the chosen real directory after saving its scope fails and ignores stale account reads', async () => {
@@ -165,15 +209,15 @@ it('keeps favorites unchanged on rejection and applies favorite and collection s
 
 it('preserves collection creation drafts on failure and removes only the confirmed virtual collection', async () => {
   const view = await render()
-  await button(view, '管理集合').trigger('click')
+  await button(view, '管理分组').trigger('click')
   await view.get('input[aria-label="集合名称"]').setValue('旅行资料')
   api.saveCollection.mockResolvedValueOnce({ success: false, error: '集合名称已存在' })
   await view.get('form.collection-create').trigger('submit'); await flushPromises()
   expect(view.get('input[aria-label="集合名称"]').element).toHaveProperty('value', '旅行资料')
   expect(view.text()).toContain('集合名称已存在')
-  await button(view, '删除集合').trigger('click')
+  await button(view, '删除分组').trigger('click')
   expect(api.removeCollection).not.toHaveBeenCalled()
-  await button(view, '确认删除集合').trigger('click'); await flushPromises()
+  await button(view, '确认删除').trigger('click'); await flushPromises()
   expect(api.removeCollection).toHaveBeenCalledExactlyOnceWith('collection-1')
 })
 
@@ -226,14 +270,14 @@ it('converts fractional MB bounds to integer byte limits accepted by the catalog
 it('keeps a scope and its removal confirmation visible when deletion fails', async () => {
   const view = await render()
   const completed = view.findAll('.scope-row').find(row => row.attributes('data-scope-id') === 'completed')!
-  await completed.findAll('button').find(control => control.text() === '移除范围')!.trigger('click')
+  await completed.findAll('button').find(control => control.text() === '移除目录')!.trigger('click')
   expect(api.removeScope).not.toHaveBeenCalled()
   api.removeScope.mockResolvedValueOnce({ success: false, error: '数据库繁忙' })
-  await button(view, '确认移除范围').trigger('click'); await flushPromises()
+  await button(view, '确认移除').trigger('click'); await flushPromises()
   expect(api.removeScope).toHaveBeenCalledExactlyOnceWith('completed')
   expect(view.text()).toContain('数据库繁忙')
   expect(view.findAll('.scope-row')).toHaveLength(3)
-  expect(button(view, '确认移除范围').exists()).toBe(true)
+  expect(button(view, '确认移除').exists()).toBe(true)
 })
 
 it('returns to the last valid page when a refreshed index has fewer entries', async () => {
@@ -252,6 +296,6 @@ it('prevents saving incomplete collection membership when collection metadata is
   const view = await render()
   await view.findAll('.file-name')[0].trigger('click')
   expect(view.text()).toContain('集合暂不可用')
-  expect(button(view, '保存集合归属').attributes('disabled')).toBeDefined()
+  expect(button(view, '保存分组').attributes('disabled')).toBeDefined()
   expect(api.setEntryCollections).not.toHaveBeenCalled()
 })

@@ -59,5 +59,11 @@ export class AutomationRuleStore {
     return run
   }
   activeRuns(): AutomationRun[] { return (this.db.prepare("SELECT data FROM automation_rule_runs WHERE status IN ('preparing','dispatching','running')").all() as JsonRow[]).map(row => JSON.parse(row.data)) }
-  runs(ruleId: string): AutomationRun[] { return (this.db.prepare('SELECT data FROM automation_rule_runs WHERE rule_id=? ORDER BY created_at DESC,rowid DESC').all(ruleId) as JsonRow[]).map(row => JSON.parse(row.data)) }
+  runs(ruleId: string, limit = -1, offset = 0): AutomationRun[] {
+    const rows = this.db.prepare('SELECT data FROM automation_rule_runs WHERE rule_id=? ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?').all(ruleId, limit, offset) as JsonRow[]
+    return rows.map(row => JSON.parse(row.data))
+  }
+  countRuns(ruleId: string): number {
+    return (this.db.prepare('SELECT COUNT(*) AS count FROM automation_rule_runs WHERE rule_id=?').get(ruleId) as { count: number }).count
+  }
 }

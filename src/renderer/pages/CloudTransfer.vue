@@ -1,6 +1,6 @@
 <template>
   <div class="cloud-transfer">
-    <div class="page-header">
+    <div class="page-header pl-page-heading">
       <div class="header-icon"><ArrowRightLeft :size="20" :stroke-width="1.6" /></div>
       <div>
         <h2>云端迁移</h2>
@@ -8,27 +8,18 @@
       </div>
     </div>
 
+    <el-alert v-if="accountsError" :title="`读取账号失败：${accountsError}`" type="error" :closable="false" show-icon>
+      <el-button size="small" @click="loadAccounts">重试账号</el-button>
+    </el-alert>
+
     <el-alert
-      v-if="accounts.length === 0"
+      v-else-if="!accountsLoading && !accounts.length"
       title="请先添加网盘账号"
       type="warning"
       :closable="false"
       show-icon
     />
 
-    <el-alert
-      v-else-if="baiduCookieSource"
-      title="百度云端迁移需要 OAuth 授权"
-      type="warning"
-      :closable="false"
-      show-icon
-    >
-      <template #default>
-        当前百度源账号是 Cookie 登录。百度官方接口会拒绝下载直链（9019 need verify），请在
-        <el-button link type="primary" @click="router.push('/accounts')">账号管理</el-button>
-        中新增并完成百度 OAuth 授权账号后再迁移。
-      </template>
-    </el-alert>
 
     <div class="transfer-grid">
       <section class="panel">
@@ -55,15 +46,19 @@
               </button>
             </template>
           </div>
-          <button class="nav-button" :disabled="!sourceAccountId" @click="loadSourceFiles(sourceCurrentId)">
+          <button class="nav-button" :disabled="!sourceAccount" @click="refreshSource">
             <RefreshCw :size="15" />
           </button>
         </div>
 
         <div class="file-list" v-loading="sourceLoading">
-          <div v-if="!sourceLoading && sourceFiles.length === 0" class="empty-state">
+          <div v-if="sourceError" class="empty-state" role="alert">
+            <span>读取源目录失败：{{ sourceError }}</span>
+            <el-button size="small" @click="refreshSource">重试</el-button>
+          </div>
+          <div v-else-if="!sourceLoading && !sourceFiles.length" class="empty-state">
             <FolderOpen :size="30" :stroke-width="1" />
-            <span>{{ sourceAccountId ? '此文件夹为空' : '请选择源账号' }}</span>
+            <span>{{ sourceAccount ? '此文件夹为空' : '请选择有效的源账号' }}</span>
           </div>
           <div
             v-for="file in sourceFiles"
@@ -115,15 +110,19 @@
               </button>
             </template>
           </div>
-          <button class="nav-button" :disabled="!targetAccountId" @click="loadTargetFolders(targetCurrentId)">
+          <button class="nav-button" :disabled="!targetAccount" @click="refreshTarget">
             <RefreshCw :size="15" />
           </button>
         </div>
 
         <div class="file-list" v-loading="targetLoading">
-          <div v-if="!targetLoading && targetFolders.length === 0" class="empty-state">
+          <div v-if="targetError" class="empty-state" role="alert">
+            <span>读取目标目录失败：{{ targetError }}</span>
+            <el-button size="small" @click="refreshTarget">重试</el-button>
+          </div>
+          <div v-else-if="!targetLoading && !targetFolders.length" class="empty-state">
             <FolderOpen :size="30" :stroke-width="1" />
-            <span>{{ targetAccountId ? '此目录没有子文件夹' : '请选择目标账号' }}</span>
+            <span>{{ targetAccount ? '此目录没有子文件夹' : '请选择有效的目标账号' }}</span>
           </div>
           <button v-for="folder in targetFolders" :key="folder.id" class="folder-row" @click="enterTarget(folder)">
             <FolderOpen :size="17" class="folder-icon" />
@@ -145,10 +144,11 @@
         <el-select v-model="conflictPolicy" style="width: 150px">
           <el-option label="自动重命名" value="rename" />
           <el-option label="跳过" value="skip" />
-          <el-option label="覆盖" value="overwrite" />
+          <el-option label="覆盖（请使用迁移计划）" value="overwrite" disabled />
         </el-select>
       </div>
-      <el-alert :title="transferModeText" type="info" :closable="false" show-icon class="mode-alert" />
+      <el-alert v-if="transferError" :title="transferError" type="warning" :closable="false" show-icon class="mode-alert" />
+      <el-alert v-else :title="`${transferModeText}；覆盖同名文件，以及云端转存的同名重命名，请使用迁移计划或选择跳过。`" type="info" :closable="false" show-icon class="mode-alert" />
       <el-button type="primary" :loading="submitting" :disabled="!canSubmit" @click="submitTransfer">
         开始迁移
       </el-button>
@@ -158,77 +158,83 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { ArrowLeft, ArrowRightLeft, ChevronRight, File, FolderOpen, RefreshCw } from 'lucide-vue-next'
 import type { DriveAccount, FileConflictPolicy, FileItem } from '@shared/types'
 import { PLATFORM_LABELS } from '@shared/constants'
 import { getPlatformCapabilities } from '@shared/capabilities'
-import { isTargetInsideSelectedDirectory, selectCloudTransferMode } from '@shared/cloud-transfer'
+import { extractSourceHash, isTargetInsideSelectedDirectory, selectCloudTransferMode } from '@shared/cloud-transfer'
 import { electronApi } from '../api/ipc'
-import { extractSourceHash } from '@shared/cloud-transfer'
+import { useDirectoryBrowser } from '../composables/useDirectoryBrowser'
 import { useAccountStore } from '../stores/account'
 
 type SafeAccount = Omit<DriveAccount, 'credential'>
-interface NavItem { id: string; name: string }
 
 const router = useRouter()
 const accountStore = useAccountStore()
+const { accounts, activeAccounts, loading: accountsLoading, loadError: accountsError } = storeToRefs(accountStore)
 const sourceAccountId = ref('')
 const targetAccountId = ref('')
-const sourceNav = ref<NavItem[]>([{ id: '0', name: '根目录' }])
-const targetNav = ref<NavItem[]>([{ id: '0', name: '根目录' }])
-const sourceFiles = ref<FileItem[]>([])
-const targetFolders = ref<FileItem[]>([])
 const selectedFiles = ref<FileItem[]>([])
-const sourceLoading = ref(false)
-const targetLoading = ref(false)
 const submitting = ref(false)
 const conflictPolicy = ref<FileConflictPolicy>('rename')
 
-const accounts = computed(() => accountStore.accounts)
-const sourceAccount = computed(() => accounts.value.find((account) => account.id === sourceAccountId.value))
-const targetAccount = computed(() => accounts.value.find((account) => account.id === targetAccountId.value))
-const sourceCurrentId = computed(() => sourceNav.value[sourceNav.value.length - 1]?.id || '0')
-const targetCurrentId = computed(() => targetNav.value[targetNav.value.length - 1]?.id || '0')
+const sourceAccount = computed(() => activeAccounts.value.find(account => account.id === sourceAccountId.value))
+const targetAccount = computed(() => activeAccounts.value.find(account => account.id === targetAccountId.value))
+const sourceBrowserId = computed(() => sourceAccount.value?.id || '')
+const targetBrowserId = computed(() => targetAccount.value?.id || '')
+const {
+  navStack: sourceNav, entries: sourceFiles, loading: sourceLoading, error: sourceError, refresh: refreshSource,
+  enterDirectory: enterSource, goToBreadcrumb: sourceBreadcrumb, goBack: sourceBack,
+} = useDirectoryBrowser(sourceBrowserId, { rootName: '根目录', inlineError: true })
+const {
+  navStack: targetNav, entries: targetFolders, selection: targetDirectory, loading: targetLoading, error: targetError,
+  refresh: refreshTarget, enterDirectory: enterTarget, goToBreadcrumb: targetBreadcrumb, goBack: targetBack,
+} = useDirectoryBrowser(targetBrowserId, { rootName: '根目录', selectEntries: files => files.filter(file => file.isDir), inlineError: true })
+watch(sourceBrowserId, () => { selectedFiles.value = [] }, { flush: 'sync' })
+
 const targetPathLabel = computed(() => targetNav.value.map((item) => item.name).join(' / '))
 const selectedIds = computed(() => new Set(selectedFiles.value.map((file) => file.id)))
-const baiduCookieSource = computed(() => Boolean(
-  sourceAccount.value?.platform === 'baidu' && sourceAccount.value.loginType !== 'oauth',
-))
 const selectedTransferMode = computed(() => {
-  if (!sourceAccount.value || !targetAccount.value) return null
-  return selectCloudTransferMode({
-    sameAccount: sourceAccount.value.id === targetAccount.value.id,
-    samePlatform: sourceAccount.value.platform === targetAccount.value.platform,
+  const source = sourceAccount.value, target = targetAccount.value
+  if (!source || !target) return null
+  const sourceCapabilities = getPlatformCapabilities(source.platform)
+  const targetCapabilities = getPlatformCapabilities(target.platform)
+  const mode = selectCloudTransferMode({
+    sameAccount: source.id === target.id,
+    samePlatform: source.platform === target.platform,
     conflictPolicy: conflictPolicy.value,
-    canNativeCopy: getPlatformCapabilities(sourceAccount.value.platform).copy,
-    canSharedTransfer:
-      getPlatformCapabilities(sourceAccount.value.platform).share
-      && getPlatformCapabilities(targetAccount.value.platform).transfer,
+    canNativeCopy: sourceCapabilities.copy,
+    canSharedTransfer: sourceCapabilities.share && targetCapabilities.transfer,
   })
+  return mode === 'staged_transfer' && (!sourceCapabilities.downloadFile || !targetCapabilities.uploadFile) ? null : mode
 })
-const canSubmit = computed(() => {
-  if (!sourceAccount.value || !targetAccount.value || !selectedFiles.value.length || baiduCookieSource.value) return false
-  const sourceCapabilities = getPlatformCapabilities(sourceAccount.value.platform)
-  const targetCapabilities = getPlatformCapabilities(targetAccount.value.platform)
-  if (selectedTransferMode.value === 'native_copy') return sourceCapabilities.copy
-  if (selectedTransferMode.value === 'shared_transfer') return sourceCapabilities.share && targetCapabilities.transfer
-  return sourceCapabilities.downloadFile && targetCapabilities.uploadFile
+const transferDraft = computed(() => {
+  const source = sourceAccount.value, target = targetDirectory.value
+  const files = selectedFiles.value
+  return source && target && files.length ? { source, target, files, conflictPolicy: conflictPolicy.value } : null
 })
+const transferError = computed(() => {
+  if (sourceAccount.value && targetAccount.value && !selectedTransferMode.value) return '源网盘不支持下载或目标网盘不支持上传'
+  const draft = transferDraft.value
+  if (draft && draft.source.id === draft.target.accountId && isTargetInsideSelectedDirectory(
+    draft.files.map(file => ({ fileId: file.id, isDir: file.isDir })), draft.target.directoryIds,
+  )) return '不能把文件夹迁移到自身或其子目录'
+  return ''
+})
+const canSubmit = computed(() => !!transferDraft.value && !transferError.value)
 const transferModeText = computed(() => {
   if (!sourceAccount.value || !targetAccount.value) return '选择源账号和目标账号后显示迁移方式'
   const mode = selectedTransferMode.value
-  if (mode === 'native_copy') return '迁移方式：网盘原生云端复制'
+  if (mode === 'native_copy') return '迁移方式：网盘原生云端复制；执行后需到目标网盘核对结果'
   if (mode === 'shared_transfer') return '迁移方式：同平台云端转存，不占用本地带宽'
   return '迁移方式：源网盘官方下载 → 目标网盘官方上传，临时文件完成后清理'
 })
 
 function accountLabel(account: SafeAccount): string {
-  const authLabel = account.platform === 'baidu'
-    ? (account.loginType === 'oauth' ? 'OAuth 可下载' : 'Cookie 仅网页')
-    : ''
-  return `${PLATFORM_LABELS[account.platform]} · ${account.nickname || account.id}${authLabel ? `（${authLabel}）` : ''}`
+  return `${PLATFORM_LABELS[account.platform]} · ${account.nickname || account.id}`
 }
 
 function formatSize(bytes: number): string {
@@ -238,106 +244,25 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`
 }
 
-let loadSourceFilesVersion = 0
-async function loadSourceFiles(parentId: string): Promise<void> {
-  const version = ++loadSourceFilesVersion
-  const accountId = sourceAccountId.value
-  if (!accountId) return
-  sourceLoading.value = true
-  sourceFiles.value = []
-  try {
-    const result = await electronApi.listFiles(accountId, parentId)
-    if (version !== loadSourceFilesVersion || accountId !== sourceAccountId.value) return
-    if (!result.success) throw new Error(result.error || '加载目录失败')
-    sourceFiles.value = result.files
-  } catch (error) {
-    if (version !== loadSourceFilesVersion || accountId !== sourceAccountId.value) return
-    sourceFiles.value = []
-    ElMessage.error('加载目录失败: ' + String(error))
-  } finally {
-    if (version === loadSourceFilesVersion) sourceLoading.value = false
-  }
-}
-
-let loadTargetFoldersVersion = 0
-async function loadTargetFolders(parentId: string): Promise<void> {
-  const version = ++loadTargetFoldersVersion
-  const accountId = targetAccountId.value
-  if (!accountId) return
-  targetLoading.value = true
-  targetFolders.value = []
-  try {
-    const result = await electronApi.listFiles(accountId, parentId)
-    if (version !== loadTargetFoldersVersion || accountId !== targetAccountId.value) return
-    if (!result.success) throw new Error(result.error || '加载目录失败')
-    targetFolders.value = result.files.filter((file: FileItem) => file.isDir)
-  } catch (error) {
-    if (version !== loadTargetFoldersVersion || accountId !== targetAccountId.value) return
-    targetFolders.value = []
-    ElMessage.error('加载目录失败: ' + String(error))
-  } finally {
-    if (version === loadTargetFoldersVersion) targetLoading.value = false
-  }
-}
-
 function toggleSource(file: FileItem): void {
   const index = selectedFiles.value.findIndex((item) => item.id === file.id)
   if (index >= 0) selectedFiles.value.splice(index, 1)
   else selectedFiles.value.push(file)
 }
 
-function enterSource(file: FileItem): void {
-  sourceNav.value.push({ id: file.id, name: file.name })
-  loadSourceFiles(file.id)
-}
-
-function sourceBreadcrumb(index: number): void {
-  if (index === sourceNav.value.length - 1) return
-  sourceNav.value.splice(index + 1)
-  loadSourceFiles(sourceCurrentId.value)
-}
-
-function sourceBack(): void {
-  if (sourceNav.value.length <= 1) return
-  sourceNav.value.pop()
-  loadSourceFiles(sourceCurrentId.value)
-}
-
-function enterTarget(folder: FileItem): void {
-  targetNav.value.push({ id: folder.id, name: folder.name })
-  loadTargetFolders(folder.id)
-}
-
-function targetBreadcrumb(index: number): void {
-  if (index === targetNav.value.length - 1) return
-  targetNav.value.splice(index + 1)
-  loadTargetFolders(targetCurrentId.value)
-}
-
-function targetBack(): void {
-  if (targetNav.value.length <= 1) return
-  targetNav.value.pop()
-  loadTargetFolders(targetCurrentId.value)
-}
-
 async function submitTransfer(): Promise<void> {
-  if (submitting.value || !canSubmit.value) return
-  if (!sourceAccount.value || !targetAccount.value || selectedFiles.value.length === 0) return
-  const targetAncestorIds = targetNav.value.map((item) => item.id)
-  if (sourceAccount.value.id === targetAccount.value.id
-    && isTargetInsideSelectedDirectory(
-      selectedFiles.value.map((file) => ({ fileId: file.id, isDir: file.isDir })),
-      targetAncestorIds,
-    )) {
-    ElMessage.warning('不能把文件夹迁移到自身或其子目录')
+  const draft = transferDraft.value
+  if (submitting.value || !draft) return
+  if (transferError.value) {
+    ElMessage.warning(transferError.value)
     return
   }
   submitting.value = true
   try {
     const result = await electronApi.cloudTransfer({
-      sourceAccountId: sourceAccount.value.id,
-      targetAccountId: targetAccount.value.id,
-      files: selectedFiles.value.map((file) => ({
+      sourceAccountId: draft.source.id,
+      targetAccountId: draft.target.accountId,
+      files: draft.files.map((file) => ({
         fileId: file.id,
         fileName: file.name,
         fileSize: file.size,
@@ -345,10 +270,10 @@ async function submitTransfer(): Promise<void> {
         path: file.path,
         hash: extractSourceHash(file.platform, file.raw),
       })),
-      targetDirId: targetCurrentId.value,
-      targetPath: targetPathLabel.value,
-      targetAncestorIds,
-      conflictPolicy: conflictPolicy.value,
+      targetDirId: draft.target.rootId,
+      targetPath: draft.target.rootPath,
+      targetAncestorIds: draft.target.directoryIds,
+      conflictPolicy: draft.conflictPolicy,
     })
     if (!result.success) throw new Error(result.error || '创建迁移任务失败')
     ElMessage.success('迁移任务已创建')
@@ -360,29 +285,18 @@ async function submitTransfer(): Promise<void> {
   }
 }
 
-watch(sourceAccountId, (accountId) => {
-  loadSourceFilesVersion++
-  sourceLoading.value = false
-  sourceNav.value = [{ id: '0', name: '根目录' }]
-  sourceFiles.value = []
-  selectedFiles.value = []
-  if (accountId) loadSourceFiles('0')
-})
+async function loadAccounts() {
+  try {
+    await accountStore.fetchAccounts()
+  } catch {
+    // The account store exposes the failure for the retry alert.
+  }
+  const [first, second = first] = activeAccounts.value
+  sourceAccountId.value ||= first?.id || ''
+  targetAccountId.value ||= second?.id || ''
+}
 
-watch(targetAccountId, (accountId) => {
-  loadTargetFoldersVersion++
-  targetLoading.value = false
-  targetNav.value = [{ id: '0', name: '根目录' }]
-  targetFolders.value = []
-  if (accountId) loadTargetFolders('0')
-})
-
-onMounted(async () => {
-  await accountStore.fetchAccounts()
-  const activeAccounts = accounts.value.filter((account) => account.status === 'active')
-  sourceAccountId.value = activeAccounts[0]?.id || ''
-  targetAccountId.value = activeAccounts[1]?.id || activeAccounts[0]?.id || ''
-})
+onMounted(loadAccounts)
 </script>
 
 <style scoped>

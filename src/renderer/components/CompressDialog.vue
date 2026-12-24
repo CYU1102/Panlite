@@ -127,14 +127,14 @@ function onClose() {
   display: flex;
   gap: 12px;
   padding: 12px 16px;
-  background: #f5f7fa;
+  background: var(--pl-surface-subtle);
   border-radius: 8px;
   margin-bottom: 16px;
 }
 
 .info-label {
   font-size: 13px;
-  color: #909399;
+  color: var(--pl-text-muted);
   white-space: nowrap;
 }
 
@@ -146,7 +146,7 @@ function onClose() {
 
 .info-file {
   font-size: 13px;
-  color: #303133;
+  color: var(--pl-text);
 }
 
 .dir-select {

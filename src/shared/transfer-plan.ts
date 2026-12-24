@@ -1,6 +1,21 @@
 import type { FileConflictPolicy, TaskStatus } from './types'
 
 export interface TransferPlanLocation { accountId: string; rootId: string; rootPath: string }
+
+export function transferPlanLocationError(
+  source: TransferPlanLocation,
+  target: TransferPlanLocation,
+  trail: Partial<Record<'source' | 'target', readonly string[]>> = {},
+): string {
+  if (source.accountId !== target.accountId) return ''
+  if (source.rootId === target.rootId) return '源目录与目标目录不能相同'
+  if (source.rootId === '0' || target.rootId === '0'
+    || trail.source?.includes(target.rootId) || trail.target?.includes(source.rootId)) {
+    return '同一账号的源目录与目标目录不能互相包含'
+  }
+  return ''
+}
+
 export interface TransferPlanInput {
   id?: string
   /** Required when editing; prevents silently replacing a newer configuration. */

@@ -1,6 +1,6 @@
 <template>
   <div class="transfer-records">
-    <div class="page-header">
+    <div class="page-header pl-page-heading">
       <div class="header-info">
         <div class="header-icon">
           <ArrowDownToLine :size="20" :stroke-width="1.5" />
@@ -89,7 +89,7 @@
           已选择 <strong>{{ selectedRows.length }}</strong> 条记录
         </div>
         <div class="batch-actions">
-          <el-button size="small" type="danger" plain @click="onBatchDelete">
+          <el-button size="small" type="danger" plain :disabled="selectedRows.some(row => busyRowIds.has(row.id))" @click="onBatchDelete">
             <Trash2 :size="14" style="margin-right: 4px" />
             批量删除
           </el-button>
@@ -98,9 +98,10 @@
     </transition>
 
     <!-- Table -->
-    <div class="table-card">
+    <div class="table-card" v-loading="loading">
       <el-table
         :data="records"
+        row-key="id"
         style="width: 100%"
         :header-cell-style="headerStyle"
         :row-style="{ height: '52px' }"
@@ -178,7 +179,7 @@
                 <span>详情</span>
               </button>
               <span class="action-divider" aria-hidden="true"></span>
-              <button class="action-btn action-icon danger" title="删除记录" aria-label="删除转存记录" @click="onDelete(row)">
+              <button class="action-btn action-icon danger" title="删除记录" aria-label="删除转存记录" :disabled="busyRowIds.has(row.id)" @click="onDelete(row)">
                 <Trash2 :size="14" />
               </button>
             </div>
@@ -224,13 +225,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, computed } from 'vue'
+import { ref } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
-import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { ArrowDownToLine, Download, RefreshCw, Search, Copy, AlertCircle, Trash2, CheckCircle2, Plus, RotateCcw } from 'lucide-vue-next'
 import { PLATFORM_LABELS } from '@shared/constants'
 import { formatTimestamp } from '@shared/utils'
 import { electronApi } from '../api/ipc'
+import { recordPlatformFilters as platformFilters, useRecordList } from '../composables/useRecordList'
 
 interface TransferRecordRow {
   id: string
@@ -249,54 +250,15 @@ interface TransferRecordRow {
   account_nickname?: string
 }
 
-const records = ref<TransferRecordRow[]>([])
+const {
+  rows: records, filters, selectedRows, loading, busyRowIds, hasActiveFilters,
+  loadData, resetFilters, rowClassName, onSelectionChange, onDelete, onBatchDelete,
+} = useRecordList<TransferRecordRow>(
+  electronApi.transferList, 'records', electronApi.transferDelete, '转存记录',
+)
 const exporting = ref(false)
 const showErrorDialog = ref(false)
 const currentError = ref('')
-const selectedRows = ref<TransferRecordRow[]>([])
-
-function onSelectionChange(rows: TransferRecordRow[]) {
-  selectedRows.value = rows
-}
-
-async function onBatchDelete() {
-  const selected = [...selectedRows.value]
-  if (!selected.length) return
-  try {
-    await ElMessageBox.confirm(
-      `确定要删除选中的 ${selected.length} 条记录吗？`, '批量删除',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
-    )
-  } catch { return }
-  const deletedIds = new Set<string>()
-  for (const row of selected) {
-    try {
-      const result = await electronApi.transferDelete(row.id)
-      if (result.success) deletedIds.add(row.id)
-    } catch { /* Keep unsuccessful records available for retry. */ }
-  }
-  records.value = records.value.filter(row => !deletedIds.has(row.id))
-  selectedRows.value = selectedRows.value.filter(row => !deletedIds.has(row.id))
-  if (deletedIds.size) ElMessage.success(`已删除 ${deletedIds.size} 条记录`)
-  if (deletedIds.size < selected.length) ElMessage.error(`${selected.length - deletedIds.size} 条记录删除失败，请重试`)
-}
-
-const filters = reactive({
-  platform: '',
-  status: '',
-  keyword: '',
-})
-
-const hasActiveFilters = computed(() => Boolean(filters.platform || filters.status || filters.keyword.trim()))
-
-const platformFilters = [
-  { value: '', label: '全部' },
-  { value: 'quark', label: '夸克' },
-  { value: 'baidu', label: '百度' },
-  { value: 'uc', label: 'UC' },
-  { value: 'xunlei', label: '迅雷' },
-  { value: 'aliyun_web', label: '阿里网页版' },
-]
 
 const statusFilters = [
   { value: '', label: '全部' },
@@ -322,30 +284,6 @@ function statusLabel(status: string): string {
   return map[status] || status
 }
 
-function rowClassName({ row }: { row: TransferRecordRow }): string {
-  return selectedRows.value.some((selected) => selected.id === row.id) ? 'is-row-selected' : ''
-}
-
-function resetFilters() {
-  filters.platform = ''
-  filters.status = ''
-  filters.keyword = ''
-  loadData()
-}
-
-async function loadData() {
-  const f: Record<string, string> = {}
-  if (filters.platform) f.platform = filters.platform
-  if (filters.status) f.status = filters.status
-  if (filters.keyword) f.keyword = filters.keyword
-  const result = await electronApi.transferList(f)
-  if (result.success) {
-    records.value = result.records as TransferRecordRow[]
-  } else {
-    ElMessage.error(result.error || '加载失败')
-  }
-}
-
 function copyToClipboard(text: string) {
   navigator.clipboard.writeText(text).then(
     () => ElMessage.success('已复制到剪贴板'),
@@ -360,24 +298,6 @@ function onCopy(row: TransferRecordRow) {
 function onViewError(row: TransferRecordRow) {
   currentError.value = row.error_message || '无错误信息'
   showErrorDialog.value = true
-}
-
-async function onDelete(row: TransferRecordRow) {
-  try {
-    await ElMessageBox.confirm('确定要删除这条转存记录吗？', '确认删除', {
-      type: 'warning',
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-    })
-  } catch { return }
-
-  const result = await electronApi.transferDelete(row.id)
-  if (result.success) {
-    records.value = records.value.filter((r) => r.id !== row.id)
-    ElMessage.success('已删除')
-  } else {
-    ElMessage.error(result.error || '删除失败')
-  }
 }
 
 async function onExport() {
@@ -408,8 +328,6 @@ async function onExport() {
     exporting.value = false
   }
 }
-
-onMounted(() => loadData())
 </script>
 
 <style scoped>
@@ -498,13 +416,13 @@ onMounted(() => loadData())
 }
 
 .filter-chip:hover {
-  background: #f7f9fc;
+  background: var(--pl-surface-subtle);
   border-color: var(--pl-border-strong);
 }
 
 .filter-chip.active {
   background: var(--pl-primary-soft);
-  border-color: #b9cdfa;
+  border-color: var(--pl-primary-border);
   color: var(--pl-primary-hover);
 }
 
@@ -539,13 +457,13 @@ onMounted(() => loadData())
 }
 
 .platform-badge.quark {
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--pl-primary-soft);
+  color: var(--pl-primary);
 }
 
 .platform-badge.baidu {
-  background: #fef2f2;
-  color: #ef4444;
+  background: var(--pl-danger-soft);
+  color: var(--pl-danger);
 }
 
 .cell-link {
@@ -561,7 +479,7 @@ onMounted(() => loadData())
 
 .cell-error {
   font-size: 12px;
-  color: #ef4444;
+  color: var(--pl-danger);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -578,18 +496,18 @@ onMounted(() => loadData())
 }
 
 .status-badge.success {
-  background: #f0fdf4;
-  color: #22c55e;
+  background: var(--pl-success-soft);
+  color: var(--pl-success);
 }
 
 .status-badge.failed {
-  background: #fef2f2;
-  color: #ef4444;
+  background: var(--pl-danger-soft);
+  color: var(--pl-danger);
 }
 
 .status-badge.running {
   background: var(--pl-surface);
-  color: #f59e0b;
+  color: var(--pl-warning);
 }
 
 .status-badge.pending {
@@ -624,8 +542,8 @@ onMounted(() => loadData())
 }
 
 .action-btn.danger:hover {
-  background: #fef2f2;
-  color: #ef4444;
+  background: var(--pl-danger-soft);
+  color: var(--pl-danger);
 }
 
 .table-empty {
@@ -653,8 +571,8 @@ onMounted(() => loadData())
   align-items: center;
   justify-content: space-between;
   padding: 10px 16px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
+  background: var(--pl-primary-soft);
+  border: 1px solid var(--pl-primary-border);
   border-radius: 12px;
 }
 .batch-info {
@@ -662,7 +580,7 @@ onMounted(() => loadData())
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  color: #3b82f6;
+  color: var(--pl-primary);
 }
 .batch-actions {
   display: flex;
@@ -698,7 +616,7 @@ onMounted(() => loadData())
 
 .error-detail {
   padding: 12px;
-  background: #fef2f2;
+  background: var(--pl-danger-soft);
   border-radius: 8px;
   font-size: 13px;
   color: var(--pl-text);
@@ -838,12 +756,12 @@ onMounted(() => loadData())
 }
 
 :deep(.el-table td.el-table__cell) {
-  border-bottom-color: #eef1f5;
+  border-bottom-color: var(--pl-surface-subtle);
   transition: background 150ms ease, box-shadow 150ms ease;
 }
 
 :deep(.el-table__row:hover > td.el-table__cell) {
-  background: #f3f7ff !important;
+  background: var(--pl-primary-soft) !important;
 }
 
 :deep(.el-table__row.is-row-selected > td.el-table__cell) {
@@ -994,7 +912,7 @@ onMounted(() => loadData())
   margin-bottom: var(--pl-space-1);
   border-radius: 18px;
   background: var(--pl-primary-soft);
-  color: #8fb2f4;
+  color: var(--pl-primary-border);
 }
 
 .table-empty strong {

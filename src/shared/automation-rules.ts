@@ -27,7 +27,7 @@ export interface AutomationRulesApi {
   removeRule(id: string): Promise<AutomationResult>
   dryRun(id: string): Promise<AutomationResult<{ preview: AutomationPreview }>>
   runNow(input: string | { id: string; expectedVersion: number }): Promise<AutomationResult<{ run: AutomationRun }>>
-  listRuns(input: { ruleId: string; page?: number; pageSize?: number }): Promise<AutomationResult<{ runs: AutomationRun[]; total: number; page: number; pageSize: number }>>
+  listRuns(input: { ruleId: string; page?: number; pageSize?: number }): Promise<AutomationResult<{ runs: AutomationRun[]; total: number; page: number; pageSize: number; rule?: AutomationRule }>>
 }
 export const AUTOMATION_RULE_CHANNELS = {
   listActions: 'automation-rules:actions', listRules: 'automation-rules:list', saveRule: 'automation-rules:save', setEnabled: 'automation-rules:enabled',

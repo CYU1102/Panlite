@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DriveAdapter } from '../adapters/base'
-import type { DriveAccount, FileItem, ShareTaskPayload, TransferResult } from '../shared/types'
+import type { DriveAccount, FileItem, ShareInfo, ShareTaskPayload, TransferResult } from '../shared/types'
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'panlite-runner-operations-'))
 process.env.PANLITE_TEST_USER_DATA = userData
@@ -15,14 +15,15 @@ vi.mock('./crypto', () => ({ decryptCredential: (value: string) => value }))
 vi.mock('./archive', () => ({ cleanupTempDir: vi.fn(), createArchive: vi.fn(), extractArchive: vi.fn() }))
 vi.mock('./runtime-services', () => ({ notifyTaskTerminal: vi.fn() }))
 
-import { getDb, getTaskById, initDatabase, insertAccount, insertTask, setSetting } from './db'
-import { enqueueTask, getQueueStatus, pauseTask, resumeTask, retryTask } from './task-runner'
+import { fileCache, getDb, getTaskById, initDatabase, insertAccount, insertTask, setSetting, listShareLinks, deleteShareLink, deleteTaskById } from './db'
+import { enqueueTask, getQueueStatus, pauseTask, resumeTask, retryTask, cancelTask } from './task-runner'
 import { taskOperationKey } from './task-operations'
 import { IPC_CHANNELS, SETTINGS_KEYS } from '../shared/constants'
 import { registerTasksIpcHandlers } from './ipc/tasks'
 import { wrapTrustedIpcHandler, type TrustedIpcHandler } from './ipc-security'
 import type { IpcMainInvokeEvent } from 'electron'
 import { createArchive } from './archive'
+import { accountRequestBudget } from './account-request-budget'
 
 let sequence = 0
 let remote: FileItem[] = []
@@ -79,6 +80,8 @@ beforeAll(() => {
     user_agent: null, status: 'active', bind_machine: 0, created_at: Date.now(), updated_at: Date.now(), last_check_at: null })
   insertAccount({ id: 'baidu-account', platform: 'baidu', nickname: 'Mock Baidu', login_type: 'cookie', encrypted_credential: '{}',
     user_agent: null, status: 'active', bind_machine: 0, created_at: Date.now(), updated_at: Date.now(), last_check_at: null })
+  insertAccount({ id: 'second-account', platform: 'quark', nickname: 'Second', login_type: 'cookie', encrypted_credential: '{}',
+    user_agent: null, status: 'active', bind_machine: 0, created_at: Date.now(), updated_at: Date.now(), last_check_at: null })
 })
 
 beforeEach(() => {
@@ -91,6 +94,24 @@ beforeEach(() => {
     searchFiles: vi.fn(async () => []), mkdir: vi.fn(), rename: vi.fn(), move: vi.fn(), delete: vi.fn(),
     upload: vi.fn(async () => ({ success: true, fileId: 'uploaded' })), copy: vi.fn(async () => {}),
   }
+})
+
+it('invalidates the directory snapshot when a queued rename actually finishes', async () => {
+  const account = { id: 'account', platform: 'quark' } as const
+  const parentId = 'rename-parent'
+  const oldFile = remoteFile('rename-id', 'old.txt', { parentId })
+  const listing = { parentId, hasMore: false, files: [oldFile] }
+  await fileCache.refresh(account, parentId, async () => listing)
+  let finishRename!: () => void
+  const remoteRename = new Promise<void>(resolve => { finishRename = resolve })
+  mocks.adapter.rename = vi.fn(() => remoteRename)
+  const id = task('rename', { items: [{ fileId: oldFile.id, newName: 'new.txt' }] })
+  enqueueTask(id)
+  await vi.waitFor(() => expect(mocks.adapter.rename).toHaveBeenCalledOnce())
+  await fileCache.refresh(account, parentId, async () => listing)
+  finishRename()
+  await terminal(id, 'success')
+  expect(fileCache.read(account, parentId)).toBeNull()
 })
 
 describe('archive task relative paths', () => {
@@ -271,6 +292,388 @@ afterAll(() => {
 })
 
 describe('task runner remote operation fencing', () => {
+  it.each(['cancelled', 'paused'] as const)('does not dispatch a %s share after waiting for an account permit, and can safely restart it', async state => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const holding = [accountRequestBudget.run('account', 'interactive', () => gate), accountRequestBudget.run('account', 'interactive', () => gate)]
+    mocks.adapter.createShare = vi.fn(async () => ({ id: `queued-share-${++sequence}`, platform: 'quark' as const, accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/queued-share', createdAt: 0 }))
+    const id = task('share', { items: [{ fileId: 'source', name: 'report.txt' }] })
+    enqueueTask(id)
+    try {
+      await vi.waitFor(() => expect(getDb().prepare('SELECT status FROM task_operations WHERE task_id=?').get(id)).toBeDefined())
+      expect(getDb().prepare('SELECT status FROM task_operations WHERE task_id=?').get(id)).toEqual({ status: 'prepared' })
+      expect(state === 'cancelled' ? cancelTask(id) : pauseTask(id)).toBe(true)
+    } finally { release(); await Promise.all(holding) }
+    await terminal(id, state)
+    expect(mocks.adapter.createShare).not.toHaveBeenCalled()
+    expect(getDb().prepare('SELECT status FROM task_operations WHERE task_id=?').get(id)).toBeUndefined()
+    expect(state === 'cancelled' ? retryTask(id) : resumeTask(id)).toBe(true)
+    await terminal(id, 'success')
+    expect(mocks.adapter.createShare).toHaveBeenCalledTimes(1)
+  })
+  it.each(['native', 'shared', 'staged'] as const)('preserves the old target on a legacy %s overwrite collision', async mode => {
+    remote = [remoteFile('old-target', 'report.txt')]
+    const isShared = mode === 'shared'
+    if (isShared) {
+      mocks.adapter.createShare = vi.fn(async () => ({ id: 'share', platform: 'quark' as const, accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/share', createdAt: 0 }))
+      mocks.adapter.saveSharedFiles = vi.fn()
+    }
+    mocks.adapter.download = vi.fn()
+    const targetAccountId = mode === 'native' ? 'account' : mode === 'shared' ? 'second-account' : 'baidu-account'
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId, targetDirId: 'target', conflictPolicy: 'overwrite',
+      files: [{ fileId: 'source', fileName: 'report.txt', fileSize: 42, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(getTaskById(id)?.error_message).toContain('无法安全覆盖')
+    expect(mocks.adapter.delete).not.toHaveBeenCalled()
+    expect(mocks.adapter.copy).not.toHaveBeenCalled()
+    expect(mocks.adapter.download).not.toHaveBeenCalled()
+    expect(mocks.adapter.upload).not.toHaveBeenCalled()
+    if (isShared) {
+      expect(mocks.adapter.createShare).not.toHaveBeenCalled()
+      expect(mocks.adapter.saveSharedFiles).not.toHaveBeenCalled()
+    }
+  })
+
+  it('preserves a file when a staged directory conflicts with it', async () => {
+    remote = [remoteFile('old-target', 'folder')]
+    mocks.adapter.download = vi.fn()
+    vi.mocked(mocks.adapter.listFiles).mockImplementation(async (_account, parentId) => ({
+      files: parentId === 'source-dir' ? [] : remote.map(item => ({ ...item })), parentId, hasMore: false,
+    }))
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'baidu-account', targetDirId: 'target', conflictPolicy: 'overwrite',
+      files: [{ fileId: 'source-dir', fileName: 'folder', fileSize: 0, isDir: true }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(getTaskById(id)?.error_message).toContain('无法用目录安全覆盖远端文件')
+    expect(mocks.adapter.delete).not.toHaveBeenCalled()
+    expect(mocks.adapter.mkdir).not.toHaveBeenCalled()
+  })
+
+  it('never writes when the target directory listing is incomplete', async () => {
+    vi.mocked(mocks.adapter.listFiles).mockImplementation(async (_account, parentId) => ({ files: [], parentId, hasMore: true }))
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'account', targetDirId: 'target', conflictPolicy: 'overwrite',
+      files: [{ fileId: 'source', fileName: 'report.txt', fileSize: 4, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(getTaskById(id)?.error_message).toContain('目标目录未完整列出')
+    expect(mocks.adapter.copy).not.toHaveBeenCalled()
+    expect(mocks.adapter.delete).not.toHaveBeenCalled()
+  })
+
+  it('never migrates a partially listed source directory', async () => {
+    mocks.adapter.download = vi.fn()
+    vi.mocked(mocks.adapter.listFiles).mockImplementation(async (_account, parentId) => ({ files: [], parentId, hasMore: true }))
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'baidu-account', targetDirId: 'target', conflictPolicy: 'rename',
+      files: [{ fileId: 'source-dir', fileName: 'folder', fileSize: 0, isDir: true }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(getTaskById(id)?.error_message).toContain('源目录未完整列出')
+    expect(mocks.adapter.mkdir).not.toHaveBeenCalled()
+    expect(mocks.adapter.upload).not.toHaveBeenCalled()
+  })
+
+  it('marks a void native copy response uncertain and does not repeat the copy', async () => {
+    mocks.adapter.copy = vi.fn(async () => { remote.push(remoteFile('new-target', 'report.txt', { size: 4 })) })
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'account', targetDirId: 'target', conflictPolicy: 'skip',
+      files: [{ fileId: 'source', fileName: 'report.txt', fileSize: 4, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(getTaskById(id)?.error_message).toContain('远端操作结果待核对')
+    expect(getTaskById(id)?.error_message).toContain('平台未返回可核对的新文件标识')
+    expect(mocks.adapter.copy).toHaveBeenCalledTimes(1)
+    retryTask(id)
+    await terminal(id, 'failed')
+    expect(mocks.adapter.copy).toHaveBeenCalledTimes(1)
+  })
+
+  it('rechecks the target before each native copy in the same task', async () => {
+    mocks.adapter.copy = vi.fn(async () => { remote.push(remoteFile('new-target', 'report.txt')) })
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'account', targetDirId: 'target', conflictPolicy: 'overwrite',
+      files: [{ fileId: 'source-a', fileName: 'report.txt', fileSize: 4, isDir: false }, { fileId: 'source-b', fileName: 'report.txt', fileSize: 4, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(mocks.adapter.copy).toHaveBeenCalledTimes(1)
+    expect(mocks.adapter.delete).not.toHaveBeenCalled()
+    expect(remote).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'new-target', name: 'report.txt' })]))
+  })
+
+  it('uses a non-overwriting upload when a staged transfer finds no conflict', async () => {
+    mocks.adapter.download = vi.fn(async (_account, _fileId, dir, options) => {
+      fs.mkdirSync(dir, { recursive: true })
+      const localPath = path.join(dir, options!.fileName!)
+      fs.writeFileSync(localPath, 'test')
+      return { success: true, localPath }
+    })
+    mocks.adapter.upload = vi.fn(async (_account, _path, _dir, options) => {
+      remote.push(remoteFile('uploaded', options!.fileName!, { size: 4, platform: 'baidu', accountId: 'baidu-account' }))
+      return { success: true, fileId: 'uploaded' }
+    })
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'baidu-account', targetDirId: 'target', conflictPolicy: 'overwrite',
+      files: [{ fileId: 'source', fileName: 'report.txt', fileSize: 4, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'success')
+    expect(mocks.adapter.upload).toHaveBeenCalledWith(expect.anything(), expect.any(String), 'target', expect.objectContaining({ overwrite: false }))
+    expect(mocks.adapter.delete).not.toHaveBeenCalled()
+  })
+
+  it('does not report a staged upload successful without a provider target ID', async () => {
+    mocks.adapter.download = vi.fn(async (_account, _fileId, dir, options) => {
+      fs.mkdirSync(dir, { recursive: true })
+      const localPath = path.join(dir, options!.fileName!)
+      fs.writeFileSync(localPath, 'test')
+      return { success: true, localPath }
+    })
+    mocks.adapter.upload = vi.fn(async () => ({ success: true }))
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'baidu-account', targetDirId: 'target', conflictPolicy: 'rename',
+      files: [{ fileId: 'source', fileName: 'report.txt', fileSize: 4, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(getTaskById(id)?.error_message).toContain('远端操作结果待核对')
+    retryTask(id)
+    await terminal(id, 'failed')
+    expect(mocks.adapter.upload).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not accept a pre-existing target ID as proof of a staged upload', async () => {
+    remote = [remoteFile('old-target', 'other.txt')]
+    mocks.adapter.download = vi.fn(async (_account, _fileId, dir, options) => {
+      fs.mkdirSync(dir, { recursive: true })
+      const localPath = path.join(dir, options!.fileName!)
+      fs.writeFileSync(localPath, 'test')
+      return { success: true, localPath }
+    })
+    mocks.adapter.upload = vi.fn(async () => ({ success: true, fileId: 'old-target' }))
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'baidu-account', targetDirId: 'target', conflictPolicy: 'rename',
+      files: [{ fileId: 'source', fileName: 'report.txt', fileSize: 4, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(getTaskById(id)?.error_message).toContain('远端操作结果待核对')
+    expect(mocks.adapter.delete).not.toHaveBeenCalled()
+  })
+
+  it('marks an unidentifiable shared transfer as uncertain and does not repeat it', async () => {
+    remote = []
+    mocks.adapter.createShare = vi.fn(async () => ({ id: 'share', platform: 'quark' as const, accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/share', createdAt: 0 }))
+    mocks.adapter.cancelShare = vi.fn(async () => {})
+    mocks.adapter.saveSharedFiles = vi.fn(async () => ({ success: true, platform: 'quark' as const, accountId: 'second-account', sourceUrl: 'https://mock.invalid/share', savedFileIds: ['not-visible'] }))
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'second-account', targetDirId: 'target', conflictPolicy: 'rename',
+      files: [{ fileId: 'source', fileName: 'report.txt', fileSize: 42, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(getTaskById(id)?.error_message).toContain('远端操作结果待核对')
+    expect(mocks.adapter.rename).not.toHaveBeenCalled()
+    retryTask(id)
+    await terminal(id, 'failed')
+    expect(mocks.adapter.saveSharedFiles).toHaveBeenCalledTimes(1)
+  })
+
+  it('confirms the newly transferred object after a shared transfer', async () => {
+    remote = []
+    mocks.adapter.createShare = vi.fn(async () => ({ id: 'share', platform: 'quark' as const, accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/share', createdAt: 0 }))
+    mocks.adapter.cancelShare = vi.fn(async () => {})
+    mocks.adapter.saveSharedFiles = vi.fn(async () => {
+      remote.push(remoteFile('new-target', 'report.txt'))
+      return { success: true, platform: 'quark' as const, accountId: 'second-account', sourceUrl: 'https://mock.invalid/share', savedFileIds: ['new-target'] }
+    })
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'second-account', targetDirId: 'target', conflictPolicy: 'rename',
+      files: [{ fileId: 'source', fileName: 'report.txt', fileSize: 42, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'success')
+    expect(mocks.adapter.rename).not.toHaveBeenCalled()
+    expect(remote).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'new-target', name: 'report.txt' })]))
+  })
+
+  it('rejects shared rename conflicts before sending any remote mutations', async () => {
+    remote = [remoteFile('old-target', 'report.txt')]
+    mocks.adapter.createShare = vi.fn(async () => ({ id: 'share', platform: 'quark' as const, accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/share', createdAt: 0 }))
+    mocks.adapter.cancelShare = vi.fn(async () => {})
+    mocks.adapter.saveSharedFiles = vi.fn()
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'second-account', targetDirId: 'target', conflictPolicy: 'rename',
+      files: [{ fileId: 'source', fileName: 'report.txt', fileSize: 42, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(getTaskById(id)?.error_message).toContain('无法安全处理同名文件')
+    expect(mocks.adapter.createShare).not.toHaveBeenCalled()
+    expect(mocks.adapter.saveSharedFiles).not.toHaveBeenCalled()
+    expect(mocks.adapter.delete).not.toHaveBeenCalled()
+  })
+
+  it('does not identify a concurrent same-name object without provider evidence', async () => {
+    remote = []
+    mocks.adapter.createShare = vi.fn(async () => ({ id: 'share', platform: 'quark' as const, accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/share', createdAt: 0 }))
+    mocks.adapter.cancelShare = vi.fn(async () => {})
+    mocks.adapter.saveSharedFiles = vi.fn(async () => {
+      remote.push(remoteFile('unrelated-target', 'report.txt'))
+      return { success: true, platform: 'quark' as const, accountId: 'second-account', sourceUrl: 'https://mock.invalid/share' }
+    })
+    const id = task('cloud_transfer', { sourceAccountId: 'account', targetAccountId: 'second-account', targetDirId: 'target', conflictPolicy: 'rename',
+      files: [{ fileId: 'source', fileName: 'report.txt', fileSize: 42, isDir: false }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(getTaskById(id)?.error_message).toContain('远端操作结果待核对')
+    expect(mocks.adapter.rename).not.toHaveBeenCalled()
+  })
+  it('revokes a share created by an in-flight request after its task was cancelled', async () => {
+    let release!: (value: Awaited<ReturnType<NonNullable<DriveAdapter['createShare']>>>) => void
+    mocks.adapter.createShare = vi.fn(() => new Promise<ShareInfo>(resolve => { release = resolve }))
+    mocks.adapter.cancelShare = vi.fn(async () => {})
+    const shareId = `late-share-${++sequence}`
+    const id = task('share', { items: [{ fileId: 'source', name: 'report.txt' }] })
+    enqueueTask(id)
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(cancelTask(id)).toBe(true)
+    release({ id: shareId, platform: 'quark', accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/late-public-share', createdAt: Date.now() })
+    await terminal(id, 'cancelled')
+    expect(mocks.adapter.cancelShare).toHaveBeenCalledWith(expect.objectContaining({ id: 'account' }), shareId)
+    expect(listShareLinks().filter(value => value.id === shareId && value.status === 'active')).toEqual([])
+    deleteShareLink(shareId)
+    expect(retryTask(id)).toBe(true)
+    await terminal(id, 'failed')
+    expect(mocks.adapter.createShare).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['unsupported', 'failed'])('retains the known late share for manual cancellation when remote revocation is %s', async outcome => {
+    let release!: (value: Awaited<ReturnType<NonNullable<DriveAdapter['createShare']>>>) => void
+    mocks.adapter.createShare = vi.fn(() => new Promise<ShareInfo>(resolve => { release = resolve }))
+    mocks.adapter.cancelShare = outcome === 'unsupported' ? undefined : vi.fn(async () => { throw new Error('revoke unavailable') })
+    const shareId = `unrevoked-share-${++sequence}`
+    const id = task('share', { items: [{ fileId: 'source', name: 'report.txt' }] })
+    enqueueTask(id)
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(cancelTask(id)).toBe(true)
+    release({ id: shareId, platform: 'quark', accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/unrevoked-share', createdAt: Date.now() })
+    await terminal(id, 'cancelled')
+    expect(listShareLinks().find(value => value.id === shareId)).toMatchObject({ status: 'active', share_url: 'https://mock.invalid/unrevoked-share' })
+    deleteShareLink(shareId)
+    expect(retryTask(id)).toBe(true)
+    await terminal(id, 'failed')
+    expect(mocks.adapter.createShare).toHaveBeenCalledTimes(1)
+  })
+
+  it('revokes a known late result even when its cancelled task was immediately deleted', async () => {
+    let release!: (value: Awaited<ReturnType<NonNullable<DriveAdapter['createShare']>>>) => void
+    mocks.adapter.createShare = vi.fn(() => new Promise<ShareInfo>(resolve => { release = resolve }))
+    mocks.adapter.cancelShare = vi.fn(async () => {})
+    const shareId = `deleted-task-share-${++sequence}`
+    const id = task('share', { items: [{ fileId: 'source', name: 'report.txt' }] })
+    enqueueTask(id)
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(cancelTask(id)).toBe(true)
+    expect(deleteTaskById(id)).toBe(true)
+    release({ id: shareId, platform: 'quark', accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/deleted-task-share', createdAt: Date.now() })
+    await vi.waitFor(() => expect(mocks.adapter.cancelShare).toHaveBeenCalledWith(expect.objectContaining({ id: 'account' }), shareId))
+    await vi.waitFor(() => expect(Object.values(getQueueStatus()).every(queue => !queue.running && !queue.pending)).toBe(true))
+    expect(getTaskById(id)).toBeUndefined()
+    expect(listShareLinks().find(value => value.id === shareId)?.status).toBe('cancelled')
+  })
+
+  it('reuses a completed share after pause/resume without revoking or dispatching it twice', async () => {
+    let release!: (value: Awaited<ReturnType<NonNullable<DriveAdapter['createShare']>>>) => void
+    mocks.adapter.createShare = vi.fn(() => new Promise<ShareInfo>(resolve => { release = resolve }))
+    mocks.adapter.cancelShare = vi.fn(async () => {})
+    const shareId = `paused-task-share-${++sequence}`
+    const id = task('share', { items: [{ fileId: 'source', name: 'report.txt' }] })
+    enqueueTask(id)
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(pauseTask(id)).toBe(true)
+    release({ id: shareId, platform: 'quark', accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/paused-task-share', createdAt: Date.now() })
+    await terminal(id, 'paused')
+    expect(mocks.adapter.cancelShare).not.toHaveBeenCalled()
+    expect(resumeTask(id)).toBe(true)
+    await terminal(id, 'success')
+    expect(mocks.adapter.createShare).toHaveBeenCalledTimes(1)
+    expect(listShareLinks().find(value => value.id === shareId)?.status).toBe('active')
+  })
+
+  it('persists a late share through a retry queued before the cancelled worker returns', async () => {
+    let release!: (value: ShareInfo) => void
+    mocks.adapter.createShare = vi.fn(() => new Promise<ShareInfo>(resolve => { release = resolve }))
+    mocks.adapter.cancelShare = vi.fn(async () => {})
+    const shareId = `immediate-retry-share-${++sequence}`
+    const id = task('share', { items: [{ fileId: 'source', name: 'report.txt' }] })
+    enqueueTask(id)
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(cancelTask(id)).toBe(true)
+    expect(retryTask(id)).toBe(true)
+    expect(getTaskById(id)?.status).toBe('pending')
+    release({ id: shareId, platform: 'quark', accountId: 'account', fileIds: ['source'], shareUrl: 'https://mock.invalid/immediate-retry-share', createdAt: Date.now() })
+    await terminal(id, 'success')
+    expect(mocks.adapter.createShare).toHaveBeenCalledTimes(1)
+    expect(mocks.adapter.cancelShare).not.toHaveBeenCalled()
+    expect(listShareLinks().find(value => value.id === shareId)).toMatchObject({ status: 'active', share_url: 'https://mock.invalid/immediate-retry-share' })
+  })
+
+  it('preserves an existing remote file when an overwrite source disappears while queued', async () => {
+    remote = [remoteFile('old-report', 'report.txt')]
+    const missing = path.join(userData, 'missing-before-execution', 'report.txt')
+    const id = task('upload', { targetDirId: 'target', conflictPolicy: 'overwrite', files: [{ localPath: missing, fileName: 'report.txt', fileSize: 42 }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(mocks.adapter.upload).not.toHaveBeenCalled()
+    expect(mocks.adapter.delete).not.toHaveBeenCalled()
+    expect(mocks.adapter.rename).not.toHaveBeenCalled()
+    expect(remote).toEqual([expect.objectContaining({ id: 'old-report' })])
+  })
+
+  it('preserves the original on a failed staged upload and never replays an ambiguous write', async () => {
+    remote = [remoteFile('old-report', 'report.txt')]
+    const localPath = path.join(userData, 'overwrite-report.txt'); fs.writeFileSync(localPath, 'x'.repeat(42))
+    mocks.adapter.upload = vi.fn(async () => ({ success: false, error: 'upload failed' }))
+    const id = task('upload', { targetDirId: 'target', conflictPolicy: 'overwrite', files: [{ localPath, fileName: 'report.txt', fileSize: 42 }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(retryTask(id)).toBe(true)
+    await terminal(id, 'failed')
+    expect(mocks.adapter.upload).toHaveBeenCalledTimes(1)
+    expect(mocks.adapter.delete).not.toHaveBeenCalled()
+    expect(mocks.adapter.rename).not.toHaveBeenCalled()
+    expect(remote).toEqual([expect.objectContaining({ id: 'old-report' })])
+    expect(getTaskById(id)?.error_message).toContain('远端操作结果待核对')
+  })
+
+  it('does not delete a remote file to create an upload directory in its place', async () => {
+    remote = [remoteFile('old-directory-name', 'folder')]
+    const id = task('upload', { targetDirId: 'target', conflictPolicy: 'overwrite', files: [{ localPath: 'report.txt', fileName: 'report.txt', fileSize: 42, relativePath: 'folder/report.txt' }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(mocks.adapter.delete).not.toHaveBeenCalled()
+    expect(mocks.adapter.mkdir).not.toHaveBeenCalled()
+    expect(remote).toEqual([expect.objectContaining({ id: 'old-directory-name' })])
+  })
+
+  it.each(['nested', 'selected-root'])('rejects %s download junctions without writing outside the selected directory', async location => {
+    const scratch = fs.mkdtempSync(path.join(userData, 'download-guard-'))
+    const downloads = path.join(scratch, 'downloads'), outside = path.join(scratch, 'outside')
+    fs.mkdirSync(downloads); fs.mkdirSync(outside)
+    const linked = location === 'nested' ? path.join(downloads, 'folder') : path.join(scratch, 'root-link')
+    fs.symlinkSync(outside, linked, 'junction')
+    try {
+      mocks.adapter.listFiles = vi.fn(async (_account, parentId) => ({ parentId, hasMore: false, files: [remoteFile('cloud-child', 'new.txt')] }))
+      mocks.adapter.download = vi.fn(async () => { throw new Error('must not download') })
+      const id = task('download', { targetDirPath: location === 'nested' ? downloads : linked, conflictPolicy: 'overwrite',
+        files: [{ fileId: 'cloud-folder', fileName: 'folder', fileSize: 0, isDir: true }] })
+      enqueueTask(id)
+      await terminal(id, 'failed')
+      expect(getTaskById(id)?.error_message).toContain('目录联接')
+      expect(mocks.adapter.download).not.toHaveBeenCalled()
+      expect(fs.readdirSync(outside)).toEqual([])
+    } finally { fs.unlinkSync(linked) }
+  })
+
+  it('does not unlink an existing local file to start downloading a cloud directory', async () => {
+    const downloads = fs.mkdtempSync(path.join(userData, 'directory-overwrite-'))
+    const original = path.join(downloads, 'folder'); fs.writeFileSync(original, 'valuable local bytes')
+    mocks.adapter.download = vi.fn()
+    const id = task('download', { targetDirPath: downloads, conflictPolicy: 'overwrite',
+      files: [{ fileId: 'cloud-folder', fileName: 'folder', fileSize: 0, isDir: true }] })
+    enqueueTask(id)
+    await terminal(id, 'failed')
+    expect(fs.readFileSync(original, 'utf8')).toBe('valuable local bytes')
+    expect(mocks.adapter.download).not.toHaveBeenCalled()
+    expect(mocks.adapter.listFiles).not.toHaveBeenCalled()
+  })
+
   it.each(['rename', 'overwrite'])('does not repeat uploads or conflict mutations after a lost response (%s)', async policy => {
     mocks.adapter.upload = vi.fn(async () => {
       remote.push({ id: 'remote-file', parentId: 'target', name: 'test-file.txt', isDir: false, size: 42,

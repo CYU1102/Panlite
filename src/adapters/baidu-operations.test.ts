@@ -14,6 +14,9 @@ const reply = (body: unknown, status = 200) => replies.push({ body, status })
 function account(): DriveAccount {
   return { id: 'baidu-ops', platform: 'baidu', nickname: 'fixture', loginType: 'oauth', credential: { accessToken: 'access-fixture' }, status: 'active', createdAt: 0, updatedAt: 0 }
 }
+function cookieAccount(): DriveAccount {
+  return { ...account(), loginType: 'cookie', credential: { cookies: 'BDUSS=fixture' } }
+}
 beforeEach(() => {
   requests.length = 0
   replies.length = 0
@@ -33,6 +36,25 @@ beforeEach(() => {
       },
     })
     return request
+  })
+})
+
+describe('Baidu Cookie adapter directory pagination', () => {
+  it('continues an explicitly incomplete short page and stops at an explicitly complete full page', async () => {
+    reply({ errno: 0, result: { bdstoken: 'token-fixture' } })
+    reply({ errno: 0, list: [file('a')], has_more: true })
+    reply({ errno: 0, list: [file('b'), file('c')], has_more: false })
+    const result = await new BaiduAdapter().listFiles(cookieAccount(), '0')
+    expect(result.files.map(file => file.id)).toEqual(['/a', '/b', '/c'])
+    expect(result.hasMore).toBe(false)
+    expect(requests.slice(1).map(request => new URL(request.url).searchParams.get('page'))).toEqual(['1', '2'])
+  })
+
+  it('rejects a listing that stays explicitly incomplete up to the page limit', async () => {
+    reply({ errno: 0, result: { bdstoken: 'token-fixture' } })
+    for (let page = 0; page < 100; page++) reply({ errno: 0, list: [file(String(page))], has_more: 1 })
+    await expect(new BaiduAdapter().listFiles(cookieAccount(), '0')).rejects.toThrow(/上限.*不完整/)
+    expect(requests).toHaveLength(101)
   })
 })
 
@@ -87,5 +109,21 @@ describe('Baidu actual OAuth adapter file operations', () => {
     await adapter.listFiles(current, '0')
     expect(current.credential).toMatchObject({ accessToken: 'new-access', refreshToken: 'new-refresh' })
     expect(requests.filter(item => new URL(item.url).hostname === 'openapi.baidu.com')).toHaveLength(1)
+  })
+  it('resolves direct PCS download links for Cookie accounts without requiring OAuth', async () => {
+    const cookieAccount: DriveAccount = {
+      id: 'baidu-cookie-dl', platform: 'baidu', nickname: 'cookie-user', loginType: 'cookie',
+      credential: { cookies: 'BDUSS=fixture-bduss; STOKEN=fixture-stoken' }, status: 'active', createdAt: 0, updatedAt: 0,
+    }
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ urls: [{ url: 'https://d.pcs.baidu.com/file/fixture-direct' }] }), { status: 200 }),
+    )
+    try {
+      const url = await new BaiduAdapter().getDownloadUrl(cookieAccount, '/docs/report.pdf')
+      expect(url).toBe('https://d.pcs.baidu.com/file/fixture-direct')
+      expect(String(fetchSpy.mock.calls[0][0])).toContain('method=locatedownload&app_id=250528')
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 })

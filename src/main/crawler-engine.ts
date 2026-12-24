@@ -2,7 +2,8 @@ import type { SearchResultItem } from '../shared/types'
 import { PAN_PATTERNS } from '../shared/constants'
 import { fetchHtml, stripHtml } from './crawler-utils'
 import log from 'electron-log'
-import * as cheerio from 'cheerio'
+import { textContent } from 'domutils'
+import { innerHtml, outerHtml, selectHtml, selectLinks } from './crawler-html'
 
 /**
  * 通用网页爬虫引擎
@@ -68,8 +69,7 @@ export const DEFAULT_CRAWLER_SOURCES: CrawlerSourceConfig[] = [
 // ── 核心爬虫函数（与xinyue-search完全一致） ──
 
 /**
- * 构建XPath查询语句（与xinyue-search的buildXPathQuery一致）
- * 注意：cheerio不支持XPath，我们使用CSS选择器模拟
+ * 将配置中的标签和多个类名转换为 CSS 选择器。
  */
 function buildCssSelector(tag: string, classString: string): string {
   const classes = classString.split(' ').filter(Boolean)
@@ -102,12 +102,11 @@ function extractTitle(html: string, htmlTitle: string): string {
   const { tag, classString } = parseTagClass(htmlTitle)
   if (!tag) return ''
 
-  const $ = cheerio.load(html)
   const selector = buildCssSelector(tag, classString)
-  const element = $(selector).first()
+  const [element] = selectHtml(html, selector)
 
-  if (element.length > 0) {
-    return stripHtml(element.html() || '').trim()
+  if (element) {
+    return stripHtml(innerHtml(element)).trim()
   }
 
   return ''
@@ -133,14 +132,9 @@ function extractUrlFromListPage(html: string, htmlUrl2: string, panPattern: RegE
   const { tag, classString } = parseTagClass(htmlUrl2)
 
   // 尝试从内容中提取
-  const $ = cheerio.load(html)
   const selector = buildCssSelector(tag, classString)
-  const elements = $(selector)
-
-  for (const element of elements.toArray()) {
-    const content = $(element).html() || ''
-    const textContent = stripHtml(content)
-    const match = textContent.match(panPattern)
+  for (const element of selectHtml(html, selector)) {
+    const match = stripHtml(innerHtml(element)).match(panPattern)
     if (match) return match[0].trim()
   }
 
@@ -183,18 +177,15 @@ async function extractUrlFromDetailPage(
 
   const { tag: tagUrl, classString: classStringUrl } = parseTagClass(config.htmlUrl2)
 
-  // 使用cheerio解析详情页
-  const $ = cheerio.load(detailHtml)
   const selector = buildCssSelector(tagUrl, classStringUrl)
-  const nodes = $(selector)
 
   // 遍历详情页节点查找网盘链接
-  for (const node of nodes.toArray()) {
-    const textMatch = $(node).text().match(panPattern)
+  for (const node of selectHtml(detailHtml, selector)) {
+    const textMatch = textContent(node).match(panPattern)
     if (textMatch) return textMatch[0].trim()
     // The configured element is the content container; links may be its descendants.
-    for (const link of $(node).find('[href]').addBack('[href]').toArray()) {
-      const urlMatch = ($(link).attr('href') || '').match(panPattern)
+    for (const link of selectLinks(node)) {
+      const urlMatch = link.attribs.href.match(panPattern)
       if (urlMatch) return urlMatch[0].trim()
     }
   }
@@ -235,15 +226,12 @@ export async function searchCrawlerSource(
     // 解析列表项选择器（与xinyue-search一致）
     const { tag, classString } = parseTagClass(config.htmlItem)
 
-    // 使用cheerio解析HTML
-    const $ = cheerio.load(html)
     const selector = buildCssSelector(tag, classString)
-    const nodes = $(selector)
 
-    for (const node of nodes.toArray()) {
+    for (const node of selectHtml(html, selector)) {
       if (results.length >= maxCount) break
 
-      const nodeHtml = $.html(node)
+      const nodeHtml = outerHtml(node)
       const item = {
         title: '',
         url: '',

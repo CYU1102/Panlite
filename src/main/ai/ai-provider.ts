@@ -228,7 +228,7 @@ export async function callAiModelStream(
     callWithKeyRotation(config.id, keys, (key, emitted) => callProviderStream(config, key, messages, {
       ...options,
       onDelta: (delta) => { emitted.value = true; return options.onDelta(delta) },
-    })))
+    }), options.signal))
 }
 
 /** Key 轮询故障切换：从上次成功的 Key 开始尝试；鉴权/配额类错误自动换下一个 Key */
@@ -239,13 +239,52 @@ function isKeyRotationError(error: unknown): boolean {
   return /HTTP 40[13]\b|HTTP 429\b|\b401\b|\b403\b|\b429\b|unauthorized|authentication_error|permission_denied|resource_exhausted|rate_limit_error|invalid[_ ]api[_ ]key|quota|余额|额度|配额|欠费|已过期/i.test(message)
 }
 
+const RATE_LIMIT_RETRY_DELAYS_MS = [1_500, 3_000]
+
+function isTransientRateLimitError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /HTTP 429\b|rate_limit_error|too many requests/i.test(message)
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('已取消', 'AbortError'))
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new DOMException('已取消', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 async function callWithKeyRotation<T>(
   profileId: string,
   keys: string[],
   run: (apiKey: string, emitted: { value: boolean }) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   const total = keys.length
-  if (total <= 1) return run(keys[0] || '', { value: false })
+  if (total <= 1) {
+    // 单 Key 遇瞬态 429 限流时自动做短退避重试，未输出任何增量且未取消时安全重试
+    let lastError: unknown
+    for (let attempt = 0; attempt <= RATE_LIMIT_RETRY_DELAYS_MS.length; attempt++) {
+      const emitted = { value: false }
+      try {
+        return await run(keys[0] || '', emitted)
+      } catch (error) {
+        lastError = error
+        if (emitted.value || signal?.aborted || !isTransientRateLimitError(error) || attempt === RATE_LIMIT_RETRY_DELAYS_MS.length) {
+          throw error
+        }
+        await sleepWithAbort(RATE_LIMIT_RETRY_DELAYS_MS[attempt], signal)
+      }
+    }
+    throw lastError
+  }
   const start = (keyCursor.get(profileId) ?? 0) % total
   let lastError: unknown
   for (let offset = 0; offset < total; offset++) {
@@ -392,7 +431,8 @@ function normalizeEmbedding(value: unknown): number[] {
   return vector.map(item => item / norm)
 }
 
-export async function embedAiTexts(texts: string[]): Promise<number[][] | null> {
+export async function embedAiTexts(texts: string[], signal?: AbortSignal): Promise<number[][] | null> {
+  signal?.throwIfAborted()
   const values = texts.map(text => String(text || '').trim().slice(0, 8_000)).filter(Boolean).slice(0, 32)
   if (!values.length) return []
   const { config, keys } = getActiveAiProvider()
@@ -401,8 +441,10 @@ export async function embedAiTexts(texts: string[]): Promise<number[][] | null> 
     throw new Error('当前协议尚未接入 Embedding，请清空 Embedding 模型以使用关键词检索')
   }
   const startedAt = Date.now()
+  const cancellation = requestSignal(signal)
   try {
     const data = await callWithKeyRotation(config.id, keys, async apiKey => {
+      cancellation.signal.throwIfAborted()
       validateAiProviderTransport(config.baseUrl, apiKey)
       const response = await net.fetch(config.type === 'ollama' ? `${config.baseUrl}/api/embed` : `${config.baseUrl}/embeddings`, {
         method: 'POST',
@@ -411,10 +453,11 @@ export async function embedAiTexts(texts: string[]): Promise<number[][] | null> 
         body: JSON.stringify(config.type === 'ollama'
           ? { model: config.embeddingModel, input: values }
           : { model: config.embeddingModel, input: values, encoding_format: 'float' }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: cancellation.signal,
       })
       return responseJson(response)
     })
+    cancellation.signal.throwIfAborted()
     const vectors = config.type === 'ollama'
       ? data.embeddings
       : (data.data as Array<{ embedding?: unknown }> | undefined)?.map(item => item.embedding)
@@ -425,7 +468,7 @@ export async function embedAiTexts(texts: string[]): Promise<number[][] | null> 
   } catch (error) {
     recordAiProviderUsage(config.id, values.reduce((sum, value) => sum + value.length, 0), 0, Date.now() - startedAt, true)
     throw error
-  }
+  } finally { cancellation.cleanup() }
 }
 
 function pickNumber(value: unknown): number | undefined {

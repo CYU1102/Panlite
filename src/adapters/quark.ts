@@ -219,6 +219,7 @@ export class QuarkAdapter implements DriveAdapter {
     const maxPages = 100
     const allFiles: FileItem[] = []
     let complete = false
+    const pages = new SharedDirectoryPages('夸克文件列表', true)
 
     for (let page = 1; page <= maxPages; page++) {
       // 完全参照 QuarkPanTool get_sorted_file_list 的参数
@@ -242,17 +243,9 @@ export class QuarkAdapter implements DriveAdapter {
       const items = res.data?.list
       if (!Array.isArray(items)) throw new Error('夸克文件列表响应无效')
 
+      const hasMore = pages.accept(items.map((file: QuarkFileItem) => String(file?.fid || '')), pageSize, { _total: res.metadata?._total })
       allFiles.push(...items.map((f: QuarkFileItem) => mapQuarkFile(f, account.id)))
-
-      // The live provider can return _total=0 for non-empty directories.
-      // Treat that sentinel as unknown and continue until a short page.
-      const total = res.metadata?._total
-      const hasTotal = typeof total === 'number' && Number.isSafeInteger(total) && total > 0
-      if (hasTotal ? allFiles.length >= total : items.length < pageSize) {
-        complete = true
-        break
-      }
-      if (items.length === 0) throw new Error('夸克文件列表不完整：平台总数与分页响应不一致')
+      if (!hasMore) { complete = true; break }
 
       if (requestDelayMs > 0) await sleep(requestDelayMs)
     }
@@ -272,6 +265,7 @@ export class QuarkAdapter implements DriveAdapter {
     const maxPages = 100
     const allFiles: FileItem[] = []
     let complete = false
+    const pages = new SharedDirectoryPages('夸克搜索结果', true)
 
     for (let page = 1; page <= maxPages; page++) {
       const res = await quarkRequest<QuarkApiResponse>(
@@ -285,12 +279,9 @@ export class QuarkAdapter implements DriveAdapter {
       const items = res.data?.list
       if (!Array.isArray(items)) throw new Error('夸克搜索列表响应无效')
 
+      const hasMore = pages.accept(items.map((file: QuarkFileItem) => String(file?.fid || '')), pageSize, { _total: res.metadata?._total })
       allFiles.push(...items.map((f: QuarkFileItem) => mapQuarkFile(f, account.id)))
-
-      const total = res.metadata?._total
-      const hasTotal = typeof total === 'number' && Number.isSafeInteger(total) && total > 0
-      if (hasTotal ? allFiles.length >= total : items.length < pageSize) { complete = true; break }
-      if (items.length === 0) throw new Error('夸克搜索结果不完整：平台总数与分页响应不一致')
+      if (!hasMore) { complete = true; break }
       if (requestDelayMs > 0) await sleep(requestDelayMs)
     }
 
@@ -889,22 +880,20 @@ export class QuarkAdapter implements DriveAdapter {
     const uploadHost = uploadUrl.replace(/^https?:\/\//, '')
     const ossBaseUrl = `https://${bucket}.${uploadHost}/${objKey}`
 
-    // 打开文件描述符，按分片读取（避免将整个文件读入内存）
+    // 打开文件描述符，顺序 PUT 分片（夸克 PDS 强制要求 Sequential Part），同时流水线预取下一片读盘与签名授权提速
     const fd = fs.openSync(localFilePath, 'r')
-    const chunkBuf = Buffer.alloc(partSize)
+    const uploadStartedAt = Date.now()
+    etags.length = totalParts
 
-    try {
-    for (let i = 0; i < totalParts; i++) {
+    const preparePart = async (i: number) => {
       options?.signal?.throwIfAborted()
       const start = i * partSize
       const end = Math.min(start + partSize, fileSize)
       const chunkSize = end - start
-      const bytesRead = fs.readSync(fd, chunkBuf, 0, chunkSize, start)
+      const chunk = Buffer.allocUnsafe(chunkSize)
+      const bytesRead = fs.readSync(fd, chunk, 0, chunkSize, start)
       if (bytesRead !== chunkSize) throw new Error('上传文件在读取过程中发生变化')
-      const chunk = chunkBuf.subarray(0, bytesRead)
       const partNumber = i + 1
-
-      // alist upPart: auth_meta 格式
       const timeStr = new Date().toUTCString()
       const mimeType = 'application/octet-stream'
       const authMeta = [
@@ -916,7 +905,6 @@ export class QuarkAdapter implements DriveAdapter {
         'x-oss-user-agent:aliyun-sdk-js/6.6.1 Chrome 98.0.4758.80 on Windows 10 64-bit',
         `/${bucket}/${objKey}?partNumber=${partNumber}&uploadId=${uploadId}`,
       ].join('\n')
-
       const partAuthRes = await quarkRequest<any>(
         'https://drive-pc.quark.cn/1/clouddrive/file/upload/auth',
         account,
@@ -925,47 +913,50 @@ export class QuarkAdapter implements DriveAdapter {
           body: { auth_info: authInfo, auth_meta: authMeta, task_id: taskId },
         },
       )
-
-      if (partAuthRes.code !== 0) {
-        throw new Error(`获取分片授权失败: ${partAuthRes.message}`)
-      }
-
+      if (partAuthRes.code !== 0) throw new Error(`获取分片授权失败: ${partAuthRes.message}`)
       const authKey = partAuthRes.data?.auth_key
       options?.signal?.throwIfAborted()
       if (typeof authKey !== 'string' || !authKey) throw new Error('分片授权响应缺少有效 auth_key')
-
-      // alist: SetQueryParams + SetBody(bytes).Put(u)
-      const ossUrl = `${ossBaseUrl}?partNumber=${partNumber}&uploadId=${uploadId}`
-      const ossRes = await fetch(ossUrl, {
-        signal: options?.signal,
-        method: 'PUT',
-        headers: {
-          'Authorization': authKey,
-          'Content-Type': mimeType,
-          'Referer': 'https://pan.quark.cn/',
-          'x-oss-date': timeStr,
-          'x-oss-user-agent': 'aliyun-sdk-js/6.6.1 Chrome 98.0.4758.80 on Windows 10 64-bit',
-        },
-        body: chunk,
-      })
-
-      if (!ossRes.ok) {
-        const errText = await ossRes.text()
-        throw new Error(`上传分片 ${partNumber} 失败: status=${ossRes.status}, ${errText}`)
-      }
-
-      const etag = ossRes.headers.get('etag') || ''
-      if (!etag) throw new Error('上传分片响应缺少 ETag，无法确认分片完成')
-      etags.push(etag)
-      uploadedBytes += chunk.length
-
-      options?.onProgress?.({
-        loaded: uploadedBytes,
-        total: fileSize,
-        percent: fileSize > 0 ? Math.min(99, Math.round((uploadedBytes / fileSize) * 100)) : 0,
-        speed: 0,
-      })
+      return { i, partNumber, chunk, timeStr, mimeType, authKey }
     }
+
+    try {
+      let nextPrepared = totalParts > 0 ? preparePart(0) : null
+      for (let i = 0; i < totalParts; i++) {
+        const current = await nextPrepared!
+        // 在 PUT 当前分片的同时预取下一片签名与数据，避免串行等待 auth 接口
+        nextPrepared = i + 1 < totalParts ? preparePart(i + 1) : null
+        // 避免未捕获的预取 Promise 拒绝导致进程告警
+        nextPrepared?.catch(() => undefined)
+        const ossUrl = `${ossBaseUrl}?partNumber=${current.partNumber}&uploadId=${uploadId}`
+        const ossRes = await fetch(ossUrl, {
+          signal: options?.signal,
+          method: 'PUT',
+          headers: {
+            'Authorization': current.authKey,
+            'Content-Type': current.mimeType,
+            'Referer': 'https://pan.quark.cn/',
+            'x-oss-date': current.timeStr,
+            'x-oss-user-agent': 'aliyun-sdk-js/6.6.1 Chrome 98.0.4758.80 on Windows 10 64-bit',
+          },
+          body: current.chunk,
+        })
+        if (!ossRes.ok) {
+          const errText = await ossRes.text()
+          throw new Error(`上传分片 ${current.partNumber} 失败: status=${ossRes.status}, ${errText}`)
+        }
+        const etag = ossRes.headers.get('etag') || ''
+        if (!etag) throw new Error('上传分片响应缺少 ETag，无法确认分片完成')
+        etags[i] = etag
+        uploadedBytes += current.chunk.length
+        const elapsedSec = Math.max(0.1, (Date.now() - uploadStartedAt) / 1000)
+        options?.onProgress?.({
+          loaded: uploadedBytes,
+          total: fileSize,
+          percent: fileSize > 0 ? Math.min(99, Math.round((uploadedBytes / fileSize) * 100)) : 0,
+          speed: Math.round(uploadedBytes / elapsedSec),
+        })
+      }
     } finally {
       fs.closeSync(fd)
     }
@@ -1027,18 +1018,21 @@ export class QuarkAdapter implements DriveAdapter {
       throw new Error(`提交分片失败: status=${commitRes.status}, ${errText}`)
     }
 
-    // 5. 完成上传（alist upFinish）
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    options?.signal?.throwIfAborted()
-
-    const finishRes = await quarkRequest<any>(
-      'https://drive-pc.quark.cn/1/clouddrive/file/upload/finish',
-      account,
-      {
-        method: 'POST',
-        body: { obj_key: objKey, task_id: taskId },
-      },
-    )
+    // 5. 完成上传（alist upFinish）：先短等 150ms，若服务端尚未就绪再按需退避重试，避免每次死等 1 秒
+    let finishRes: any
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 150 : 600))
+      options?.signal?.throwIfAborted()
+      finishRes = await quarkRequest<any>(
+        'https://drive-pc.quark.cn/1/clouddrive/file/upload/finish',
+        account,
+        {
+          method: 'POST',
+          body: { obj_key: objKey, task_id: taskId },
+        },
+      )
+      if (finishRes.code === 0) break
+    }
 
     if (finishRes.code !== 0) {
       throw new Error(`完成上传失败: ${finishRes.message}`)

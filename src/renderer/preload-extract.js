@@ -63,7 +63,7 @@ function extractLinks() {
 }
 
 // 监听主进程发来的消息
-ipcRenderer.on('extract-links', () => {
+ipcRenderer.on('extract-links', (_event, request) => {
   const links = extractLinks()
-  ipcRenderer.sendToHost('extracted-links', links)
+  ipcRenderer.sendToHost('extracted-links', request, links)
 })

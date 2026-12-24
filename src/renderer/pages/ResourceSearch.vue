@@ -2,10 +2,10 @@
   <div class="resource-browser">
     <!-- 左侧资源站列表 -->
     <div class="sidebar" :class="{ collapsed: sidebarCollapsed }">
-      <div class="sidebar-toggle" @click="sidebarCollapsed = !sidebarCollapsed">
+      <button type="button" class="sidebar-toggle" :aria-expanded="!sidebarCollapsed" :aria-label="sidebarCollapsed ? '展开搜索来源' : '收起搜索来源'" @click="sidebarCollapsed = !sidebarCollapsed">
         <PanelLeftClose :size="16" v-if="!sidebarCollapsed" />
         <PanelLeftOpen :size="16" v-else />
-      </div>
+      </button>
       <div v-show="!sidebarCollapsed" class="sidebar-content">
         <div class="sidebar-header">
           <div>
@@ -30,10 +30,12 @@
               <span>{{ group.label }}</span>
               <small>{{ group.items.length }}</small>
             </div>
-          <div
+          <button
             v-for="site in group.items"
             :key="site.id"
             class="site-item"
+            type="button"
+            :aria-pressed="activeSite?.id === site.id"
             :class="{ active: activeSite?.id === site.id }"
             @click="selectSite(site)"
           >
@@ -46,7 +48,7 @@
               <span class="site-platform">{{ site.capabilities.slice(0, 2).join(' · ') || site.platform || '资源网站' }}</span>
             </div>
             <ChevronRight class="site-arrow" :size="15" />
-          </div>
+          </button>
           </section>
           <div v-if="sites.length === 0" class="empty-hint">
             <Layers3 :size="28" :stroke-width="1.4" />
@@ -60,6 +62,12 @@
 
     <!-- 右侧浏览器 -->
     <div class="browser-area">
+      <ShareLinkBrowser
+        v-if="openedLink" :key="openedLink.url"
+        :url="openedLink.url" :title="openedLink.title" :password="openedLink.password"
+        @close="closeShareBrowser" @copy="copyOpenedLink"
+      />
+      <div v-show="!openedLink" class="resource-page">
       <div class="browser-context">
         <div class="context-copy">
           <div class="context-icon"><Search :size="16" /></div>
@@ -69,8 +77,7 @@
           </div>
         </div>
         <span v-if="activeSite" class="context-site">
-          <span class="online-dot"></span>
-          已连接 · {{ activeSite.platform || '网页来源' }}
+          {{ loadError ? '加载失败' : loading ? '加载中' : '网页来源' }} · {{ activeSite.platform || '资源站' }}
         </span>
       </div>
       <div class="browser-toolbar">
@@ -91,7 +98,7 @@
             placeholder="选择左侧资源站开始浏览"
           />
         </div>
-        <el-button size="small" type="primary" @click="extractLinks" :loading="extracting" :disabled="!activeSite">
+        <el-button size="small" type="primary" @click="extractLinks" :loading="extracting" :disabled="!activeSite || loading">
           <Link :size="14" style="margin-right: 4px" />
           提取链接
         </el-button>
@@ -101,14 +108,18 @@
       <div class="webview-container" v-loading="loading">
         <webview
           v-if="activeSite"
+          :key="resourcePartition"
           ref="webviewRef"
           :src="activeSite.url"
+          :partition="resourcePartition"
+          allowpopups
           class="webview"
+          @did-start-navigation="onStartNavigation"
           @did-start-loading="onStartLoading"
           @did-stop-loading="onStopLoading"
           @did-fail-load="onFailLoad"
           @did-navigate="onNavigate"
-          @did-navigate-in-page="onNavigateInPage"
+          @did-navigate-in-page="onNavigate"
           @dom-ready="onDomReady"
           @ipc-message="onIpcMessage"
         />
@@ -116,9 +127,9 @@
           <AlertTriangle :size="32" />
           <strong>网页加载失败</strong>
           <span>{{ loadError }}</span>
-          <el-button size="small" type="primary" @click="openLink(currentUrl || activeSite.url)">用系统浏览器打开</el-button>
+          <el-button size="small" type="primary" @click="openExternalSite(currentUrl || activeSite.url)">用系统浏览器打开</el-button>
         </div>
-        <div v-else class="welcome">
+        <div v-else-if="!activeSite" class="welcome">
           <div class="welcome-icon"><Globe :size="38" :stroke-width="1.3" /></div>
           <span class="welcome-kicker">内置资源浏览器</span>
           <h2>选择一个搜索来源</h2>
@@ -129,6 +140,7 @@
             <span><Sparkles :size="13" /> 提取链接</span>
           </div>
         </div>
+      </div>
       </div>
     </div>
 
@@ -150,7 +162,7 @@
               <FolderDown :size="14" />
               转存
             </el-button>
-            <el-button size="small" @click="openLink(link.url)">
+            <el-button size="small" title="在当前页打开分享链接" aria-label="在当前页打开分享链接" @click="openShareLink(link)">
               <ExternalLink :size="14" />
             </el-button>
             <el-button size="small" @click="copyLink(link.url)">
@@ -179,20 +191,24 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { RefreshCw, ArrowLeft, ArrowRight, Globe, Link, ExternalLink, Copy, PanelLeftClose, PanelLeftOpen, FolderDown, Search, ChevronRight, Settings2, Layers3, MousePointerClick, Sparkles, AlertTriangle } from 'lucide-vue-next'
 import { electronApi } from '../api/ipc'
+import { useLatestRequest } from '../composables/useLatestRequest'
+import { getShareBrowserUrl } from '@shared/share-browser'
+import { getResourceShareTarget, RESOURCE_BROWSER_PARTITION_PREFIX, type ResourceShareOpen } from '@shared/resource-browser'
 import { useAppStore } from '../stores/app'
 import TransferDialog from '../components/TransferDialog.vue'
+import ShareLinkBrowser from '../components/ShareLinkBrowser.vue'
 import type { TransferLinkInput } from '@shared/types'
+import type { DbSearchSource } from '../../main/db'
 
 interface Site {
   id: string
   name: string
   url: string
   platform: string
-  type: string
   category: string
   riskLevel: 'low' | 'medium' | 'high'
   capabilities: string[]
@@ -205,18 +221,17 @@ interface ExtractedLink {
 }
 
 const sites = ref<Site[]>([])
+const sourceRequest = useLatestRequest()
+const extractionRequest = useLatestRequest()
 const siteGroups = computed(() => {
   const order = ['网盘搜索', '软件与技术资源', '在线工具', '综合导航']
-  const groups = new Map<string, Site[]>()
+  const groups = new Map<string, Site[]>(order.map(label => [label, []]))
   for (const site of sites.value) {
-    const category = site.category || '其他资源'
-    const bucket = groups.get(category) || []
+    const bucket = groups.get(site.category) || []
     bucket.push(site)
-    groups.set(category, bucket)
+    groups.set(site.category, bucket)
   }
-  return [...groups.entries()]
-    .sort(([a], [b]) => (order.indexOf(a) < 0 ? 999 : order.indexOf(a)) - (order.indexOf(b) < 0 ? 999 : order.indexOf(b)))
-    .map(([label, items]) => ({ label, items }))
+  return [...groups].flatMap(([label, items]) => items.length ? [{ label, items }] : [])
 })
 const activeSite = ref<Site | null>(null)
 const currentUrl = ref('')
@@ -225,35 +240,39 @@ const loadError = ref('')
 const extracting = ref(false)
 const canGoBack = ref(false)
 const canGoForward = ref(false)
-const webviewRef = ref<any>(null)
+const webviewRef = ref<Electron.WebviewTag | null>(null)
 const showExtractedLinks = ref(false)
 const extractedLinks = ref<ExtractedLink[]>([])
+const openedLink = ref<ExtractedLink | null>(null)
+const resourcePartition = ref(`${RESOURCE_BROWSER_PARTITION_PREFIX}${crypto.randomUUID()}`)
+let returnToExtractedLinks = false
+let pendingResourceShare: ResourceShareOpen | null = null
+let resourceDisposed = false
 const sidebarCollapsed = ref(false)
 const showTransfer = ref(false)
 const transferLinks = ref<TransferLinkInput[]>([])
 const appStore = useAppStore()
 
 async function loadSites() {
+  const request = sourceRequest.start()
   try {
     const result = await electronApi.searchSourcesList()
-    if (result.success && result.sources) {
-      sites.value = (result.sources as any[])
-        // API sources may also expose a browsable landing page. Keep them
-        // available here until a source-specific browser URL is configured.
-        .filter((s: any) => s.url && s.url.startsWith('http'))
-        .map((s: any) => ({
-          id: s.id,
-          name: s.name,
-          url: s.url,
-          platform: s.platform || '',
-          type: s.type,
-          category: s.category || '其他资源',
-          riskLevel: s.risk_level === 'high' || s.risk_level === 'low' ? s.risk_level : 'medium',
-          capabilities: parseCapabilities(s.capabilities),
-        }))
-    }
-  } catch (err) {
-    console.error('Failed to load sites:', err)
+    if (!sourceRequest.isCurrent(request)) return
+    if (!result.success) throw new Error(result.error || '无法读取来源列表')
+    sites.value = ((result.sources ?? []) as DbSearchSource[]).flatMap((source): Site[] => {
+      if (!getShareBrowserUrl(source.url)) return []
+      return [{
+        id: source.id,
+        name: source.name,
+        url: source.url.trim(),
+        platform: source.platform || '',
+        category: source.category || '其他资源',
+        riskLevel: source.risk_level === 'high' || source.risk_level === 'low' ? source.risk_level : 'medium',
+        capabilities: parseCapabilities(source.capabilities),
+      }]
+    })
+  } catch (error) {
+    if (sourceRequest.isCurrent(request)) ElMessage.error('加载搜索来源失败：' + String(error))
   }
 }
 
@@ -268,79 +287,160 @@ function parseCapabilities(value: unknown): string[] {
   }
 }
 
+function clearExtraction() {
+  extractionRequest.invalidate()
+  extracting.value = false
+  showExtractedLinks.value = false
+  extractedLinks.value = []
+  returnToExtractedLinks = false
+}
+
 function selectSite(site: Site) {
+  clearExtraction()
+  openedLink.value = null
+  pendingResourceShare = null
+  resourcePartition.value = `${RESOURCE_BROWSER_PARTITION_PREFIX}${crypto.randomUUID()}`
   activeSite.value = site
   currentUrl.value = site.url
   loadError.value = ''
+  loading.value = false
+  canGoBack.value = false
+  canGoForward.value = false
 }
 
-function onStartLoading() {
+function currentGuest() {
+  const guest = webviewRef.value
+  return guest?.getAttribute('partition') === resourcePartition.value ? guest : null
+}
+
+function isCurrentGuest(event: Event) {
+  return event.currentTarget === currentGuest()
+}
+
+function onStartNavigation(event: Electron.DidStartNavigationEvent) {
+  if (isCurrentGuest(event) && event.isMainFrame) clearExtraction()
+}
+
+function onStartLoading(event: Event) {
+  if (!isCurrentGuest(event)) return
   loading.value = true
   loadError.value = ''
 }
 
-function onStopLoading() {
+function onStopLoading(event: Event) {
+  if (!isCurrentGuest(event)) return
   loading.value = false
   updateNavState()
 }
 
-function onFailLoad(event: { errorCode?: number; errorDescription?: string; isMainFrame?: boolean }) {
-  if (event.errorCode === -3 || event.isMainFrame === false) return
+function onFailLoad(event: Electron.DidFailLoadEvent) {
+  if (!isCurrentGuest(event) || event.errorCode === -3 || !event.isMainFrame) return
   loading.value = false
   loadError.value = event.errorDescription || '站点拒绝连接或暂时不可用'
 }
 
-function onNavigate(event: any) {
+function onNavigate(event: Electron.DidNavigateEvent | Electron.DidNavigateInPageEvent) {
+  if (!isCurrentGuest(event) || ('isMainFrame' in event && !event.isMainFrame)) return
+  if (currentUrl.value !== event.url) clearExtraction()
   currentUrl.value = event.url
   updateNavState()
 }
 
-function onNavigateInPage(event: any) {
-  currentUrl.value = event.url
+function onDomReady(event: Event) {
+  if (!isCurrentGuest(event)) return
   updateNavState()
+  const pending = pendingResourceShare
+  pendingResourceShare = null
+  if (pending) onResourceShareOpen(pending)
 }
 
-function onDomReady() {
-  updateNavState()
-}
-
-function onIpcMessage(event: { channel: string; args: unknown[] }) {
-  if (event.channel !== 'extracted-links') return
-  const links = event.args[0]
-  if (!Array.isArray(links)) return
-  extractedLinks.value = links as ExtractedLink[]
+function onIpcMessage(event: Electron.IpcMessageEvent) {
+  if (!isCurrentGuest(event) || event.channel !== 'extracted-links' || !extracting.value) return
+  const [request, links] = event.args
+  if (!extractionRequest.isCurrent(request) || !Array.isArray(links)) return
+  extractionRequest.invalidate()
+  extractedLinks.value = (links as ExtractedLink[]).flatMap(link => {
+    const target = getResourceShareTarget(link.url)
+    return target ? [{ ...link, ...target }] : []
+  })
   showExtractedLinks.value = true
   extracting.value = false
 }
 
 function updateNavState() {
-  const wv = webviewRef.value
+  const wv = currentGuest()
   if (wv) {
-    canGoBack.value = wv.canGoBack()
-    canGoForward.value = wv.canGoForward()
+    try { canGoBack.value = wv.canGoBack(); canGoForward.value = wv.canGoForward() }
+    catch { canGoBack.value = false; canGoForward.value = false }
   }
 }
 
 function goBack() {
-  webviewRef.value?.goBack()
+  currentGuest()?.goBack()
 }
 
 function goForward() {
-  webviewRef.value?.goForward()
+  currentGuest()?.goForward()
 }
 
 function refreshPage() {
-  webviewRef.value?.reload()
+  currentGuest()?.reload()
 }
 
-function extractLinks() {
+async function extractLinks() {
+  const guest = currentGuest()
+  if (!guest || loading.value || extracting.value) return
+  const request = extractionRequest.start()
   extracting.value = true
-  // 向 webview 发送消息，请求提取链接
-  webviewRef.value?.send('extract-links')
+  try {
+    await guest.send('extract-links', request)
+  } catch (error) {
+    if (!extractionRequest.isCurrent(request)) return
+    extracting.value = false
+    ElMessage.error('提取链接失败：' + String(error))
+  }
 }
 
-function openLink(url: string) {
-  electronApi.openExternal(url)
+function openShareLink(link: ExtractedLink) {
+  const url = getShareBrowserUrl(link.url)
+  if (!url) { ElMessage.error('分享链接无效，仅支持 HTTP(S) 链接'); return }
+  returnToExtractedLinks = showExtractedLinks.value
+  openedLink.value = { ...link, url }
+  showExtractedLinks.value = false
+}
+
+function closeShareBrowser() {
+  openedLink.value = null
+  showExtractedLinks.value = returnToExtractedLinks
+}
+
+function onResourceShareOpen(payload: ResourceShareOpen) {
+  const guest = currentGuest()
+  if (resourceDisposed || !payload || !guest || !Number.isInteger(payload.guestId)) return
+  const share = getResourceShareTarget(payload.url)
+  if (!share) return
+  let guestId: number
+  try { guestId = guest.getWebContentsId() } catch { pendingResourceShare = payload; return }
+  if (payload.guestId !== guestId) return
+  openShareLink({ title: '网盘分享', ...share })
+}
+const stopResourceShareListener = electronApi.onResourceShareOpen(onResourceShareOpen)
+onBeforeUnmount(() => { resourceDisposed = true; pendingResourceShare = null; stopResourceShareListener() })
+
+async function copyOpenedLink() {
+  if (!openedLink.value) return
+  const link = openedLink.value
+  try {
+    await navigator.clipboard.writeText(link.url + (link.password ? ` 提取码: ${link.password}` : ''))
+    ElMessage.success('已复制链接')
+  } catch { ElMessage.error('复制失败') }
+}
+
+async function openExternalSite(url: string) {
+  try {
+    const result = await electronApi.openExternal(url)
+    if (!result.success) ElMessage.error(result.error || '打开系统浏览器失败')
+  } catch (error) { ElMessage.error('打开系统浏览器失败: ' + String(error)) }
 }
 
 function copyLink(url: string) {
@@ -372,9 +472,7 @@ function transferAllLinks() {
   showTransfer.value = true
 }
 
-onMounted(() => {
-  loadSites()
-})
+onMounted(loadSites)
 </script>
 
 <style scoped>
@@ -401,13 +499,15 @@ onMounted(() => {
 .sidebar.collapsed { width: 42px; }
 
 .sidebar-toggle {
+  border: 0;
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
   width: 42px;
   height: 42px;
   cursor: pointer;
-  color: var(--pl-text-muted);
+  color: var(--pl-text-secondary);
   border-bottom: 1px solid var(--pl-border);
   flex-shrink: 0;
   transition: background 0.2s, color 0.2s;
@@ -505,6 +605,10 @@ onMounted(() => {
 }
 
 .site-item {
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -522,12 +626,12 @@ onMounted(() => {
 .site-item:hover {
   transform: translateX(2px);
   border-color: #d5e1f7;
-  background: #f8fbff;
+  background: var(--pl-hover);
   color: var(--pl-primary-hover);
 }
 
 .site-item.active {
-  border-color: #b9cdfa;
+  border-color: var(--pl-primary-border);
   background: var(--pl-primary-soft);
   color: var(--pl-primary-hover);
   box-shadow: 0 5px 14px rgba(52, 120, 246, 0.1);
@@ -571,6 +675,7 @@ onMounted(() => {
 .empty-hint strong { color: var(--pl-text); font-size: 13px; }
 
 .browser-area { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--pl-page-bg); }
+.resource-page { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 
 .browser-context {
   display: flex;
@@ -642,7 +747,7 @@ onMounted(() => {
 .webview { width: 100%; height: 100%; border: none; }
 
 .welcome { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 10px; padding: 32px; color: var(--pl-primary); text-align: center; }
-.welcome-icon { display: flex; align-items: center; justify-content: center; width: 78px; height: 78px; margin-bottom: 4px; border-radius: 24px; background: linear-gradient(145deg, #e7f0ff, #f4f8ff); box-shadow: inset 0 0 0 1px #dbe7fb; }
+.welcome-icon { display: flex; align-items: center; justify-content: center; width: 78px; height: 78px; margin-bottom: 4px; border-radius: 24px; background: linear-gradient(145deg, #e7f0ff, #f4f8ff); box-shadow: inset 0 0 0 1px var(--pl-primary-border); }
 .welcome-kicker { color: var(--pl-primary); font-size: var(--pl-font-xs); font-weight: 700; letter-spacing: 0.08em; }
 .welcome h2 { font-size: 20px; color: var(--pl-text); margin: 0; }
 .welcome p { max-width: 420px; font-size: 13px; color: var(--pl-text-secondary); margin: 0; line-height: 1.65; }

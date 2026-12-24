@@ -4,7 +4,7 @@ import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
-export const CHUNK_THRESHOLD_BYTES = 32 * 1024 * 1024
+export const CHUNK_THRESHOLD_BYTES = 4 * 1024 * 1024
 export const MIN_CHUNK_SIZE = 8 * 1024 * 1024
 export const MAX_CONNECTIONS = 8
 

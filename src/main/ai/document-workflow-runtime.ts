@@ -31,6 +31,13 @@ export class DocumentWorkflowRuntime {
     if (current.status !== 'completed') this.store.setStatus(id, 'cancelled', '用户取消处理，可继续未完成分段')
     return this.store.get(id)
   }
+  deleteRun(id: string): void {
+    const current = this.store.get(id)
+    if (this.active.has(id) || current.status === 'running' || current.status === 'pending') {
+      throw new Error('请先停止正在运行的处理任务，再删除记录')
+    }
+    this.store.deleteRun(id)
+  }
   async settled(id: string): Promise<void> { await this.active.get(id)?.promise }
   dispose(): void { for (const task of this.active.values()) task.controller.abort(new DOMException('应用关闭', 'AbortError')) }
 

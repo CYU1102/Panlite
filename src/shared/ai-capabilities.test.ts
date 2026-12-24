@@ -8,9 +8,9 @@ describe('file understanding capability truthfulness', () => {
   it('never claims optional capabilities work without tools or a configured model', () => {
     const cards = getAiCapabilities(provider, [])
     expect(cards.find(card => card.key === 'ocr')?.state).toBe('missing')
-    expect(cards.find(card => card.key === 'office')?.label).toBe('新格式可用')
-    expect(cards.find(card => card.key === 'media')?.label).toBe('字幕优先')
-    expect(cards.find(card => card.key === 'pdf')?.label).toBe('文本层可用')
+    expect(cards.find(card => card.key === 'office')?.label).toBe('新格式直接读')
+    expect(cards.find(card => card.key === 'media')?.label).toBe('有字幕直接读')
+    expect(cards.find(card => card.key === 'pdf')?.label).toBe('文字版直接读')
   })
   it('does not equate an executable or a chat model name with verified OCR', () => {
     expect(getAiCapabilities(provider, [{ key: 'tesseract', available: true, ready: false, name: 'OCR', message: '语言包缺失' }]).find(card => card.key === 'ocr')?.state).toBe('missing')
@@ -20,7 +20,7 @@ describe('file understanding capability truthfulness', () => {
   })
   it('distinguishes PDF input and transcription from chat protocol support', () => {
     const cards = getAiCapabilities({ ...provider, type: 'ollama', model: 'vision-model', transcriptionModel: 'whisper' }, [], allowFallback)
-    expect(cards.find(card => card.key === 'pdf')?.description).toContain('配置支持 PDF')
+    expect(cards.find(card => card.key === 'pdf')?.description).toContain('支持读 PDF')
     expect(cards.find(card => card.key === 'media')?.state).toBe('partial')
     expect(getAiCapabilities({ ...provider, transcriptionModel: 'transcribe' }, [], allowFallback).find(card => card.key === 'media')?.state).toBe('configured')
   })
@@ -33,9 +33,10 @@ describe('file understanding capability truthfulness', () => {
     const cards = getAiCapabilities({ ...provider, model: 'vision', transcriptionModel: 'speech', embeddingModel: 'embedding' }, [])
     expect(cards.find(card => card.key === 'ocr')?.state).toBe('missing')
     expect(cards.find(card => card.key === 'media')?.state).toBe('partial')
-    for (const key of ['ocr', 'pdf', 'media']) expect(cards.find(card => card.key === key)?.description).toContain('已关闭模型补充识别')
-    expect(cards.find(card => card.key === 'archive')?.description).toContain('本地关键词索引')
-    expect(getAiCapabilities(provider, [], { ...allowFallback, useSemanticIndex: true }).find(card => card.key === 'archive')?.description).toContain('已启用语义向量索引')
+    for (const key of ['ocr', 'pdf']) expect(cards.find(card => card.key === key)?.description).toContain('已关闭 AI 帮忙认图')
+    expect(cards.find(card => card.key === 'media')?.description).toContain('已关闭 AI 帮忙转写')
+    expect(cards.find(card => card.key === 'archive')?.description).toContain('本地关键词找原文')
+    expect(getAiCapabilities(provider, [], { ...allowFallback, useSemanticIndex: true }).find(card => card.key === 'archive')?.description).toContain('已开启语义找原文')
   })
   it('requires both a ready PDF renderer and the selected OCR languages before reporting local PDF OCR', () => {
     const tesseract = { key: 'tesseract' as const, available: true, ready: true, name: 'OCR', message: '' }
@@ -44,25 +45,25 @@ describe('file understanding capability truthfulness', () => {
     expect(getAiCapabilities(provider, [pdftoppm, { ...tesseract, ready: false }]).find(card => card.key === 'pdf')?.state).toBe('partial')
     const pdf = getAiCapabilities(provider, [pdftoppm, tesseract]).find(card => card.key === 'pdf')!
     expect(pdf.state).toBe('local')
-    expect(pdf.description).toContain('pdftoppm + Tesseract 本地识别')
+    expect(pdf.description).toContain('pdftoppm + Tesseract 在本机认字')
   })
   it('describes page-image fallback for an available renderer even when Tesseract is missing and the model uses Ollama', () => {
     const renderer = { key: 'pdftoppm' as const, available: true, ready: false, name: 'PDF', message: '缺少 Tesseract' }
     const ollama = { ...provider, type: 'ollama' as const, model: 'image-model' }
     const pdf = getAiCapabilities(ollama, [renderer], allowFallback).find(card => card.key === 'pdf')!
     expect(pdf.state).toBe('partial')
-    expect(pdf.description).toContain('pdftoppm 转为图片')
-    expect(pdf.description).toContain('模型支持图片输入')
-    expect(pdf.description).not.toContain('PDF 输入')
-    expect(getAiCapabilities(ollama, [renderer]).find(card => card.key === 'pdf')?.description).toContain('已关闭模型补充识别')
+    expect(pdf.description).toContain('pdftoppm 转图片')
+    expect(pdf.description).toContain('模型支持看图')
+    expect(pdf.description).not.toContain('支持读 PDF')
+    expect(getAiCapabilities(ollama, [renderer]).find(card => card.key === 'pdf')?.description).toContain('已关闭 AI 帮忙认图')
   })
   it('limits whole-PDF model fallback to pure scans without a renderer and a non-Ollama provider', () => {
     const configured = { ...provider, model: 'file-model' }
     const pdf = getAiCapabilities(configured, [], allowFallback).find(card => card.key === 'pdf')!
     expect(pdf.description).toContain('仅纯扫描 PDF')
-    expect(pdf.description).toContain('支持 PDF 输入')
+    expect(pdf.description).toContain('支持读 PDF')
     const ollama = getAiCapabilities({ ...configured, type: 'ollama' }, [], allowFallback).find(card => card.key === 'pdf')!
-    expect(ollama.description).toContain('安装 pdftoppm 后使用图片模型')
-    expect(ollama.description).not.toContain('能力待实际验证')
+    expect(ollama.description).toContain('装 pdftoppm 后让看图模型帮忙认')
+    expect(ollama.description).not.toContain('仅纯扫描 PDF 会交给')
   })
 })

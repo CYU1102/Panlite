@@ -14,6 +14,7 @@ const actions: AutomationActionOption[] = [{ kind: 'migration', planId: 'plan-a'
 const key = (index = 0) => JSON.stringify([actions[index].kind, actions[index].planId, actions[index].planVersion])
 function rule(id = 'rule-a', name = '项目自动归档'): AutomationRule { return { id, name, version: 4, enabled: true, action: { kind: 'migration', planId: 'plan-a', planVersion: 3 }, trigger: { kind: 'daily', time: '09:00', missed: 'skip' }, createdAt: now, updatedAt: now, triggerSince: now, nextRunAt: now + 86400000 } }
 function run(id = 'run-a'): AutomationRun { return { id, ruleId: 'rule-a', ruleVersion: 4, status: 'success', eventKey: 'manual:one', createdAt: now, updatedAt: now, finishedAt: now, taskId: 'task-a', summary: '已核对并完成 10 个文件', action: rule().action } }
+function historyFor(rule: AutomationRule) { return { success: true, rule, runs: [], total: 0, page: 1, pageSize: 25 } }
 const preview = { executable: true, summary: '新增 10 项，内容一致 990 项', previewId: 'preview-a', itemCount: 1000, writeCount: 10, transferBytes: 4096 }
 let wrapper: VueWrapper | undefined
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { promise, resolve } }
@@ -69,7 +70,7 @@ it('saves daily local time and an explicit skip policy', async () => {
   await view.get('input[aria-label="本机每天时间"]').setValue('22:35')
   await view.get('form').trigger('submit'); await flushPromises()
   expect(api.saveRule).toHaveBeenCalledWith(expect.objectContaining({ trigger: { kind: 'daily', time: '22:35', missed: 'skip' } }))
-  expect(view.text()).toContain('按电脑当前本地时区计算')
+  expect(view.text()).toContain('按当前电脑本地时间计算')
 })
 
 it('supports success triggers without offering a self reference and keeps server cycle errors visible', async () => {
@@ -100,7 +101,7 @@ it('requires explicit selection of a newer plan version when the saved action be
   api.listActions.mockResolvedValue({ success: true, actions: [{ ...actions[0], planVersion: 6 }] })
   const view = await render()
   expect(view.text()).toContain('版本已不可用，请重新选择')
-  expect(button(view, '只读试运行').attributes('disabled')).toBeDefined()
+  expect(button(view, '先试跑看看').attributes('disabled')).toBeDefined()
   await view.get('select[aria-label="执行计划版本"]').setValue(JSON.stringify(['migration', 'plan-a', 6]))
   await view.get('form').trigger('submit'); await flushPromises()
   expect(api.saveRule).toHaveBeenCalledWith(expect.objectContaining({ action: { kind: 'migration', planId: 'plan-a', planVersion: 6 } }))
@@ -108,7 +109,7 @@ it('requires explicit selection of a newer plan version when the saved action be
 
 it('shows a read-only preview and blocks edits from being executed with that saved preview', async () => {
   const view = await render()
-  await button(view, '只读试运行').trigger('click'); await flushPromises()
+  await button(view, '先试跑看看').trigger('click'); await flushPromises()
   expect(api.dryRun).toHaveBeenCalledWith('rule-a')
   expect(view.get('.preview-result').text()).toContain('内容一致 990 项')
   expect(view.get('.metrics').text()).toContain('4.0 KB')
@@ -116,13 +117,13 @@ it('shows a read-only preview and blocks edits from being executed with that sav
   expect(button(view, '手动执行').attributes('disabled')).toBeUndefined()
   await view.get('input[aria-label="规则名称"]').setValue('未保存')
   expect(button(view, '手动执行').attributes('disabled')).toBeDefined()
-  expect(button(view, '只读试运行').attributes('disabled')).toBeDefined()
+  expect(button(view, '先试跑看看').attributes('disabled')).toBeDefined()
 })
 
 it('prevents manual execution for a preview requiring review', async () => {
   api.dryRun.mockResolvedValueOnce({ success: true, preview: { ...preview, executable: false, summary: '同名项缺少可信证据，请核对' } })
   const view = await render()
-  await button(view, '只读试运行').trigger('click'); await flushPromises()
+  await button(view, '先试跑看看').trigger('click'); await flushPromises()
   expect(view.text()).toContain('同名项缺少可信证据')
   expect(button(view, '手动执行').attributes('disabled')).toBeDefined()
   expect(api.runNow).not.toHaveBeenCalled()
@@ -131,22 +132,22 @@ it('prevents manual execution for a preview requiring review', async () => {
 it('distinguishes backup upload estimates from content verification downloads', async () => {
   api.listRules.mockResolvedValue({ success: true, rules: [{ ...rule(), action: { kind: 'backup', planId: 'plan-b', planVersion: 2 } }] })
   const view = await render()
-  await button(view, '只读试运行').trigger('click'); await flushPromises()
-  expect(view.get('.metrics').text()).toContain('待写入文件')
+  await button(view, '先试跑看看').trigger('click'); await flushPromises()
+  expect(view.get('.metrics').text()).toContain('预计写入')
   expect(view.get('.metrics').text()).toContain('新增上传量')
-  expect(view.get('.metrics').text()).not.toContain('迁移流量')
-  expect(view.text()).toContain('不包含完成备份前回读校验产生的下载流量')
+  expect(view.get('.metrics').text()).not.toContain('预计流量')
+  expect(view.text()).toContain('不含备份完成前校验产生的下载流量')
   await button(view, '手动执行').trigger('click')
-  expect(view.get('.run-confirmation').text()).toContain('不含回读校验下载')
+  expect(view.get('.run-confirmation').text()).toContain('不含校验下载')
 })
 
 it('requires concrete confirmation and submits a version-checked manual run only once', async () => {
   const view = await render()
-  await button(view, '只读试运行').trigger('click'); await flushPromises()
+  await button(view, '先试跑看看').trigger('click'); await flushPromises()
   await button(view, '手动执行').trigger('click')
   expect(api.runNow).not.toHaveBeenCalled()
   expect(view.get('.run-confirmation').text()).toContain('规则 v4')
-  expect(view.get('.run-confirmation').text()).toContain('待写入文件 10 个')
+  expect(view.get('.run-confirmation').text()).toContain('预计写入 10 个文件')
   const late = deferred<unknown>(); api.runNow.mockReturnValueOnce(late.promise)
   await button(view, '确认手动执行').trigger('click'); await flushPromises()
   expect(api.runNow).toHaveBeenCalledWith({ id: 'rule-a', expectedVersion: 4 })
@@ -159,7 +160,7 @@ it('requires concrete confirmation and submits a version-checked manual run only
 
 it('refuses an obsolete rule version discovered just before dispatch', async () => {
   const view = await render()
-  await button(view, '只读试运行').trigger('click'); await flushPromises()
+  await button(view, '先试跑看看').trigger('click'); await flushPromises()
   await button(view, '手动执行').trigger('click')
   api.listRules.mockResolvedValueOnce({ success: true, rules: [{ ...rule(), version: 5 }] })
   await button(view, '确认手动执行').trigger('click'); await flushPromises()
@@ -170,7 +171,7 @@ it('refuses an obsolete rule version discovered just before dispatch', async () 
 
 it('handles an atomic server version rejection without retrying or retaining confirmation', async () => {
   const view = await render()
-  await button(view, '只读试运行').trigger('click'); await flushPromises()
+  await button(view, '先试跑看看').trigger('click'); await flushPromises()
   await button(view, '手动执行').trigger('click')
   api.runNow.mockResolvedValueOnce({ success: false, error: '规则已更新，请刷新后重试', code: 'RULE_VERSION' })
   await button(view, '确认手动执行').trigger('click'); await flushPromises()
@@ -181,7 +182,7 @@ it('handles an atomic server version rejection without retrying or retaining con
 
 it('clears a lost dispatch response and reads history instead of blindly resending', async () => {
   const view = await render()
-  await button(view, '只读试运行').trigger('click'); await flushPromises()
+  await button(view, '先试跑看看').trigger('click'); await flushPromises()
   await button(view, '手动执行').trigger('click')
   api.runNow.mockRejectedValueOnce(new Error('提交响应丢失，请核对历史'))
   api.listRuns.mockResolvedValueOnce({ success: true, runs: [{ ...run(), status: 'attention', summary: '提交结果待核对' }], total: 1, page: 1, pageSize: 25 })
@@ -203,7 +204,7 @@ it('toggles enabled state with the saved version and makes no new task', async (
 it('allows read-only previews of a paused manual rule but requires enabling before any execution', async () => {
   api.listRules.mockResolvedValue({ success: true, rules: [{ ...rule(), enabled: false, trigger: { kind: 'manual' } }] })
   const view = await render()
-  await button(view, '只读试运行').trigger('click'); await flushPromises()
+  await button(view, '先试跑看看').trigger('click'); await flushPromises()
   expect(api.dryRun).toHaveBeenCalledWith('rule-a')
   expect(view.text()).toContain('执行前请先启用规则')
   expect(button(view, '手动执行').attributes('disabled')).toBeDefined()
@@ -213,7 +214,7 @@ it('allows read-only previews of a paused manual rule but requires enabling befo
   await button(view, '启用规则').trigger('click'); await flushPromises()
   expect(api.setEnabled).toHaveBeenCalledWith({ id: 'rule-a', expectedVersion: 4, enabled: true })
   expect(button(view, '手动执行').attributes('disabled')).toBeDefined()
-  await button(view, '只读试运行').trigger('click'); await flushPromises()
+  await button(view, '先试跑看看').trigger('click'); await flushPromises()
   expect(button(view, '手动执行').attributes('disabled')).toBeUndefined()
 })
 
@@ -231,7 +232,7 @@ it('ignores a late preview and history response from a previously selected rule'
   const view = await render(), latePreview = deferred<unknown>(), lateHistory = deferred<unknown>()
   api.dryRun.mockReturnValueOnce(latePreview.promise)
   api.listRuns.mockReturnValueOnce(lateHistory.promise)
-  await button(view, '只读试运行').trigger('click')
+  await button(view, '先试跑看看').trigger('click')
   await button(view, '刷新历史').trigger('click')
   api.listRuns.mockResolvedValueOnce({ success: true, runs: [{ ...run('rule-b-run'), ruleId: 'rule-b', summary: '第二条规则的历史' }], total: 1, page: 1, pageSize: 25 })
   await view.findAll('.rule-item')[1].trigger('click'); await flushPromises()
@@ -253,6 +254,35 @@ it('requires delete confirmation and retains a rule when linked-rule removal is 
   await button(view, '确认删除规则').trigger('click'); await flushPromises()
   expect(view.findAll('.rule-item')).toHaveLength(1)
   expect(view.text()).toContain('规则已删除')
+})
+
+it('keeps a confirmed deletion when an older list refresh returns', async () => {
+  const view = await render(), oldList = deferred<unknown>()
+  api.listRules.mockReturnValueOnce(oldList.promise)
+  await button(view, '刷新列表').trigger('click')
+  await button(view, '删除规则').trigger('click')
+  await button(view, '确认删除规则').trigger('click'); await flushPromises()
+
+  oldList.resolve({ success: true, rules: [rule(), rule('rule-b', '另一个规则')] })
+  await flushPromises()
+  expect(view.findAll('.rule-item')).toHaveLength(1)
+  expect(view.text()).toContain('规则已删除')
+})
+
+it('keeps a created rule when a list refresh overlaps its save', async () => {
+  const view = await render(), save = deferred<unknown>(), oldList = deferred<unknown>()
+  await button(view, '新建').trigger('click')
+  await view.get('input[aria-label="规则名称"]').setValue('并行保存')
+  await view.get('select[aria-label="执行计划版本"]').setValue(key())
+  api.saveRule.mockReturnValueOnce(save.promise)
+  await view.get('form').trigger('submit')
+  api.listRules.mockReturnValueOnce(oldList.promise)
+  await button(view, '刷新列表').trigger('click')
+
+  save.resolve({ success: true, rule: rule('new-rule', '并行保存') }); await flushPromises()
+  oldList.resolve({ success: true, rules: [rule(), rule('rule-b', '另一个规则')] }); await flushPromises()
+  expect(view.findAll('.rule-item').map(item => item.text())).toContainEqual(expect.stringContaining('并行保存'))
+  expect(button(view, '刷新列表').attributes('disabled')).toBeUndefined()
 })
 
 it('shows independent rule/action read failures and allows a retry', async () => {
@@ -280,6 +310,7 @@ it('refreshes history while mounted and cancels its timer on unmount', async () 
   const view = await render(); const calls = api.listRuns.mock.calls.length
   await vi.advanceTimersByTimeAsync(5000); await flushPromises()
   expect(api.listRuns).toHaveBeenCalledTimes(calls + 1)
+  expect(api.listRules).toHaveBeenCalledTimes(1)
   view.unmount(); wrapper = undefined
   await vi.advanceTimersByTimeAsync(15000)
   expect(api.listRuns).toHaveBeenCalledTimes(calls + 1)
@@ -288,7 +319,7 @@ it('refreshes history while mounted and cancels its timer on unmount', async () 
 it('reflects an automatic pause and last result during history refresh without replacing an edited draft', async () => {
   const view = await render()
   await view.get('input[aria-label="规则名称"]').setValue('继续编辑中的规则')
-  api.listRules.mockResolvedValue({ success: true, rules: [{ ...rule(), enabled: false, error: '关联任务未全部完成，请核对任务记录', lastSuccessAt: now }] })
+  api.listRuns.mockResolvedValueOnce(historyFor({ ...rule(), enabled: false, error: '关联任务未全部完成，请核对任务记录', lastSuccessAt: now }))
   await button(view, '刷新历史').trigger('click'); await flushPromises()
   expect(view.get('input[aria-label="规则名称"]').element).toHaveProperty('value', '继续编辑中的规则')
   expect(view.text()).toContain('关联任务未全部完成')
@@ -299,10 +330,10 @@ it('reflects an automatic pause and last result during history refresh without r
 
 it('invalidates an open manual confirmation when history polling observes a newer configuration version', async () => {
   const view = await render()
-  await button(view, '只读试运行').trigger('click'); await flushPromises()
+  await button(view, '先试跑看看').trigger('click'); await flushPromises()
   await button(view, '手动执行').trigger('click')
   expect(view.find('.run-confirmation').exists()).toBe(true)
-  api.listRules.mockResolvedValue({ success: true, rules: [{ ...rule(), version: 5, name: '其他窗口的新版本' }] })
+  api.listRuns.mockResolvedValueOnce(historyFor({ ...rule(), version: 5, name: '其他窗口的新版本' }))
   await button(view, '刷新历史').trigger('click'); await flushPromises()
   expect(view.find('.run-confirmation').exists()).toBe(false)
   expect(button(view, '手动执行').attributes('disabled')).toBeDefined()
@@ -314,7 +345,7 @@ it('invalidates an open manual confirmation when history polling observes a newe
 it('background: saving a name draft after an automatic pause does not silently enable the rule', async () => {
   const view = await render(); await view.get('input[aria-label="规则名称"]').setValue('只修改名称')
   const paused = { ...rule(), enabled: false, error: '账号失效，规则已暂停', updatedAt: now + 10 }
-  api.listRules.mockResolvedValue({ success: true, rules: [paused] })
+  api.listRuns.mockResolvedValueOnce(historyFor(paused))
   await button(view, '刷新历史').trigger('click'); await flushPromises()
   await view.get('form.rule-form').trigger('submit'); await flushPromises()
   expect(api.saveRule).toHaveBeenCalledWith(expect.objectContaining({ name: '只修改名称', expectedVersion: 4, enabled: false }))
@@ -323,7 +354,7 @@ it('background: saving a name draft after an automatic pause does not silently e
 it('background: an older all-rules response cannot undo an automatic pause observed by history', async () => {
   const view = await render(), late = deferred<unknown>()
   api.listRules.mockReturnValueOnce(late.promise); await button(view, '刷新列表').trigger('click')
-  api.listRules.mockResolvedValue({ success: true, rules: [{ ...rule(), enabled: false, error: '账号失效，规则已暂停', updatedAt: now + 10 }] })
+  api.listRuns.mockResolvedValueOnce(historyFor({ ...rule(), enabled: false, error: '账号失效，规则已暂停', updatedAt: now + 10 }))
   await button(view, '刷新历史').trigger('click'); await flushPromises()
   late.resolve({ success: true, rules: [rule()] }); await flushPromises()
   expect(view.get('.configuration').text()).toContain('账号失效，规则已暂停')
@@ -333,14 +364,14 @@ it('background: an older all-rules response cannot undo an automatic pause obser
 })
 
 it('background: a same-version automatic pause found before dispatch blocks the mutation', async () => {
-  const view = await render(); await button(view, '只读试运行').trigger('click'); await flushPromises(); await button(view, '手动执行').trigger('click')
+  const view = await render(); await button(view, '先试跑看看').trigger('click'); await flushPromises(); await button(view, '手动执行').trigger('click')
   api.listRules.mockResolvedValue({ success: true, rules: [{ ...rule(), enabled: false, error: '账号失效，规则已暂停', updatedAt: now + 10 }] })
   await button(view, '确认手动执行').trigger('click'); await flushPromises()
   expect(api.runNow).not.toHaveBeenCalled(); expect(view.text()).toContain('规则已暂停'); expect(view.find('.run-confirmation').exists()).toBe(false)
 })
 
 it('background: leaving during final dispatch validation never sends a task after the page is gone', async () => {
-  const view = await render(); await button(view, '只读试运行').trigger('click'); await flushPromises(); await button(view, '手动执行').trigger('click')
+  const view = await render(); await button(view, '先试跑看看').trigger('click'); await flushPromises(); await button(view, '手动执行').trigger('click')
   const late = deferred<unknown>(); api.listRules.mockReturnValueOnce(late.promise)
   await button(view, '确认手动执行').trigger('click'); view.unmount(); wrapper = undefined
   late.resolve({ success: true, rules: [rule()] }); await flushPromises()
@@ -351,7 +382,7 @@ it('background: history refresh preserves the users explicit decision to enable 
   api.listRules.mockResolvedValue({ success: true, rules: [{ ...rule(), enabled: false }] })
   const view = await render(); await view.get('input[aria-label="保存后启用规则"]').setValue(true)
   await view.get('input[aria-label="规则名称"]').setValue('明确启用后的名称')
-  api.listRules.mockResolvedValue({ success: true, rules: [{ ...rule(), enabled: false, updatedAt: now + 10 }] })
+  api.listRuns.mockResolvedValueOnce(historyFor({ ...rule(), enabled: false, updatedAt: now + 10 }))
   await button(view, '刷新历史').trigger('click'); await flushPromises()
   expect(view.get('input[aria-label="保存后启用规则"]').element).toHaveProperty('checked', true)
   await view.get('form.rule-form').trigger('submit'); await flushPromises()

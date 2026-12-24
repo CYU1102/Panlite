@@ -170,24 +170,24 @@ watch(() => props.modelValue, (open) => {
 }
 
 .info {
-  color: #606266;
+  color: var(--pl-text-secondary);
   font-size: 14px;
 }
 
 .regex-error {
-  color: #ef4444;
+  color: var(--pl-danger);
   font-size: 12px;
 }
 
 .preview {
-  background: #f5f7fa;
+  background: var(--pl-surface-subtle);
   border-radius: 4px;
   padding: 12px;
 }
 
 .preview-title {
   font-size: 13px;
-  color: #909399;
+  color: var(--pl-text-muted);
   margin-bottom: 8px;
 }
 
@@ -200,16 +200,16 @@ watch(() => props.modelValue, (open) => {
 }
 
 .old-name {
-  color: #909399;
+  color: var(--pl-text-muted);
   text-decoration: line-through;
 }
 
 .new-name {
-  color: #409eff;
+  color: var(--pl-primary);
 }
 
 .more {
-  color: #909399;
+  color: var(--pl-text-muted);
   font-size: 12px;
   margin-top: 8px;
 }

@@ -44,7 +44,7 @@ beforeEach(() => {
   electron.listFiles.mockResolvedValue({ success: true, files: [], parentId: '0', hasMore: false })
   electron.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ['D:\\恢复'] })
 })
-afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.restoreAllMocks() })
+afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.restoreAllMocks(); vi.useRealTimers() })
 function button(view: VueWrapper, label: string) { const result = view.findAll('button').find(item => item.text() === label); if (!result) throw new Error(`Missing button ${label}`); return result }
 async function render() { wrapper = mount(FileBackups); await flushPromises(); return wrapper }
 async function versions() { wrapper = mount(FileBackupVersions, { props: { planId: 'plan-a', busy: false, refreshKey: 0, selectedSnapshots: [] } }); await flushPromises(); await wrapper.get('.snapshot-table tbody button').trigger('click'); await flushPromises(); return wrapper }
@@ -100,6 +100,7 @@ it('blocks an expired backup preview and guides regeneration', async () => {
 it('locks configuration for a paused task and unlocks after terminal report refresh', async () => {
   api.listJobs.mockResolvedValue({ success: true, jobs: [{ ...job(), taskStatus: 'paused' }] }); api.getJob.mockResolvedValueOnce({ success: true, job: { ...job(), taskStatus: 'paused' }, items: [], total: 0, page: 1, pageSize: 50 })
   const view = await render(); expect(view.get('input[aria-label="备份计划名称"]').attributes('disabled')).toBeDefined()
+  await button(view, '作业报告').trigger('click'); await flushPromises()
   api.getJob.mockResolvedValueOnce({ success: true, job: { ...job(), status: 'completed', taskStatus: 'success' }, items: [], total: 0, page: 1, pageSize: 50 })
   await button(view, '刷新本页报告').trigger('click'); await flushPromises(); expect(view.get('input[aria-label="备份计划名称"]').attributes('disabled')).toBeUndefined()
   expect(view.get('select[aria-label="选择备份作业"]').text()).toContain('已完成')
@@ -175,6 +176,7 @@ it('background: preserves retention-only draft edits when the first plan listing
 it('background: a paused job learned from the list survives an older in-flight report and a report failure', async () => {
   api.listJobs.mockResolvedValue({ success: true, jobs: [job()] })
   const view = await render(), late = deferred<unknown>()
+  await button(view, '作业报告').trigger('click'); await flushPromises()
   api.getJob.mockReturnValueOnce(late.promise); await button(view, '刷新本页报告').trigger('click')
   api.listJobs.mockResolvedValue({ success: true, jobs: [{ ...job(), taskStatus: 'paused' }] })
   await button(view, '刷新作业').trigger('click'); await flushPromises()
@@ -193,6 +195,7 @@ it('background: an older job list cannot overwrite a later completed report or a
   api.listJobs.mockResolvedValue({ success: true, jobs: [{ ...job(), status: 'completed', taskStatus: 'success' }] })
   api.getJob.mockImplementation(() => Promise.resolve({ success: true, job: { ...job(), status: 'completed', taskStatus: 'success' }, items: [], total: 0, page: 1, pageSize: 50 }))
   const view = await render(), late = deferred<unknown>()
+  await button(view, '作业报告').trigger('click'); await flushPromises()
   await view.get('input[aria-label="备份计划名称"]').setValue('未保存的计划名称')
   api.listJobs.mockReturnValueOnce(late.promise); await button(view, '刷新作业').trigger('click')
   await button(view, '刷新本页报告').trigger('click'); await flushPromises()
@@ -202,6 +205,28 @@ it('background: an older job list cannot overwrite a later completed report or a
   expect(view.get('input[aria-label="备份计划名称"]').attributes('disabled')).toBeUndefined()
   expect(view.get('select[aria-label="选择备份作业"]').text()).toContain('已完成')
   nextReport.resolve({ success: true, job: { ...job(), status: 'completed', taskStatus: 'success' }, items: [], total: 0, page: 1, pageSize: 50 }); await flushPromises()
+})
+
+it('shares a pending job list refresh and loads details only for the visible tab', async () => {
+  vi.useFakeTimers()
+  api.listJobs.mockResolvedValue({ success: true, jobs: [job()] })
+  const view = await render(), poll = deferred<unknown>()
+  expect(api.listSnapshots).not.toHaveBeenCalled()
+  expect(api.getJob).not.toHaveBeenCalled()
+  api.listJobs.mockReturnValueOnce(poll.promise)
+  await vi.advanceTimersByTimeAsync(15000)
+  expect(api.listJobs).toHaveBeenCalledTimes(2)
+  expect(api.getJob).not.toHaveBeenCalled()
+
+  await button(view, '作业报告').trigger('click'); await flushPromises()
+  expect(api.getJob).toHaveBeenCalledTimes(1)
+  await button(view, '刷新作业').trigger('click')
+  expect(api.listJobs).toHaveBeenCalledTimes(2)
+
+  await button(view, '版本与恢复').trigger('click'); await flushPromises()
+  expect(api.listSnapshots).toHaveBeenCalledTimes(1)
+  poll.resolve({ success: true, jobs: [job()] }); await flushPromises()
+  expect(api.getJob).toHaveBeenCalledTimes(1)
 })
 
 it('background: leaving the page during backup preview prevents follow-up reads or execution', async () => {

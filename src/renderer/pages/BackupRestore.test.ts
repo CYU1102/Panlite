@@ -25,6 +25,13 @@ async function render() {
   return wrapper
 }
 
+async function confirmPreview(view: VueWrapper) {
+  await view.findAll('button').find(button => button.text() === '校验并预览')!.trigger('click')
+  await flushPromises()
+  await view.get('input[type="checkbox"]').setValue(true)
+  return view.findAll('button').find(button => button.text() === '确认恢复')!
+}
+
 it('requires preview and explicit confirmation before restoring the selected backup', async () => {
   const view = await render()
   expect(view.find('.preview-card').exists()).toBe(false)
@@ -80,4 +87,46 @@ it('does not replace the latest selected file with an older delayed read', async
   resolveOld('{"old":true}'); await old; await flushPromises()
   await view.findAll('button').find(button => button.text() === '校验并预览')!.trigger('click'); await flushPromises()
   expect(api.previewConfigBackup).toHaveBeenLastCalledWith('{"new":true}', { mode: 'merge' })
+})
+
+it('requires a new confirmation if the restore mode changes during confirmation', async () => {
+  let approve!: (value: string) => void
+  api.confirm.mockReturnValueOnce(new Promise<string>(resolve => { approve = resolve }))
+  const view = await render()
+  const restore = await confirmPreview(view)
+
+  await restore.trigger('click')
+  await restore.trigger('click')
+  expect(api.confirm).toHaveBeenCalledTimes(1)
+  await view.get('input[type="radio"][value="replace"]').setValue(true)
+  approve('confirm')
+  await flushPromises()
+
+  expect(api.importConfigBackup).not.toHaveBeenCalled()
+  expect(api.error).toHaveBeenCalledWith(expect.stringContaining('预览已过期'))
+  await (await confirmPreview(view)).trigger('click')
+  await flushPromises()
+  expect(api.importConfigBackup).toHaveBeenCalledWith('{"backup":true}', { mode: 'replace' })
+})
+
+it('keeps the newly selected backup and its preview when an earlier restore finishes', async () => {
+  let finishRestore!: (value: { success: boolean }) => void
+  api.importConfigBackup.mockReturnValueOnce(new Promise(resolve => { finishRestore = resolve }))
+  const view = await render()
+  await view.get('input[type="radio"][value="replace"]').setValue(true)
+  await (await confirmPreview(view)).trigger('click')
+  await flushPromises()
+  expect(api.importConfigBackup).toHaveBeenCalledExactlyOnceWith('{"backup":true}', { mode: 'replace' })
+
+  await view.getComponent({ name: 'ElUpload' }).props('onChange')({ name: 'new.json', raw: { size: 5, text: async () => '{"new":true}' } })
+  await view.get('input[type="radio"][value="merge"]').setValue(true)
+  const nextRestore = await confirmPreview(view)
+  finishRestore({ success: true })
+  await flushPromises()
+
+  expect(view.get('.file-name').text()).toBe('new.json')
+  expect(view.find('.preview-card').exists()).toBe(true)
+  await nextRestore.trigger('click')
+  await flushPromises()
+  expect(api.importConfigBackup).toHaveBeenNthCalledWith(2, '{"new":true}', { mode: 'merge' })
 })

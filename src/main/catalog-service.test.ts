@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import type { CatalogQuery, CatalogResult, CatalogScope } from '../shared/catalog'
 import type { FileItem, FileListResult } from '../shared/types'
 import { CatalogService } from './catalog-service'
-import { CatalogStore, initializeCatalogSchema, type CatalogAccount } from './catalog-store'
+import { CatalogStore, initializeCatalogSchema, type CatalogAccount, type CatalogMetadata } from './catalog-store'
+import { initializeStorageAnalysisSchema } from './storage-analysis-store'
 
 const cleanups: Array<() => void> = []
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup() })
@@ -55,6 +56,33 @@ function fixture() {
 }
 
 describe('persistent catalog scans', () => {
+  it('loads annotations by account and file identity in two queries for the whole page', async () => {
+    const f = fixture()
+    f.accounts.set('b', { id: 'b', nickname: '乙账号', platform: 'webdav', status: 'active' })
+    f.trees.set('a:root', listing('root', [file('same-id'), file('third')]))
+    f.trees.set('b:root', listing('root', [file('same-id', 'root', { accountId: 'b' })]))
+    await f.scan((await f.scope()).id)
+    await f.scan((await f.scope('b')).id)
+    const first = { accountId: 'a', fileId: 'same-id' }
+    const second = { accountId: 'b', fileId: 'same-id' }
+    f.store.setTags(first, ['z', 'a'])
+    f.store.setTags(second, ['other'])
+    f.store.saveCollection({ id: 'group', name: '暂存' })
+    f.store.setEntryCollections(second, ['group'])
+
+    const prepare = vi.spyOn(f.db, 'prepare')
+    const page = f.store.search({ pageSize: 2 })
+    expect(page.total).toBe(3)
+    expect(page.entries).toMatchObject([
+      { ...first, tags: ['a', 'z'], collectionIds: [] },
+      { ...second, tags: ['other'], collectionIds: ['group'] },
+    ])
+    expect(prepare.mock.calls.filter(([sql]) => sql.includes('page_refs'))).toHaveLength(2)
+    prepare.mockRestore()
+    expect(f.store.getEntry(second)).toEqual(page.entries[1])
+    expect(f.store.search({ page: 3, pageSize: 2 })).toMatchObject({ total: 3, entries: [] })
+  })
+
   it.each([['baidu', '/'], ['aliyun_web', 'root'], ['xunlei', '']] as const)('accepts only the known %s root alias and stores the requested parent identity', async (platform, alias) => {
     const f = fixture()
     f.accounts.get('a')!.platform = platform
@@ -205,6 +233,138 @@ describe('persistent catalog scans', () => {
     expect((await f.entries()).map(entry => entry.fileId)).toEqual(['confirmed'])
     expect(f.db.prepare('SELECT COUNT(*) count FROM catalog_candidates').get()).toEqual({ count: 0 })
     expect(f.db.prepare('SELECT COUNT(*) count FROM catalog_entries').get()).toEqual({ count: 1 })
+  })
+
+  it('preserves existing metadata when a partially staged directory scan is paused', async () => {
+    const f = fixture(), scope = await f.scope()
+    f.trees.set('a:root', listing('root', [file('existing', 'root', { name: 'old.txt', size: 100 })]))
+    await f.scan(scope.id)
+    let paused = false
+    const service = new CatalogService(f.store, {
+      getAccount: id => f.accounts.get(id), listFiles: f.listFiles,
+      yieldControl: async () => {
+        const candidates = (f.db.prepare('SELECT COUNT(*) count FROM catalog_candidates').get() as { count: number }).count
+        if (candidates && !paused) { paused = true; success(await service.pauseScan(scope.id)) }
+      },
+    })
+    f.trees.set('a:root', listing('root', [file('existing', 'root', { name: 'new.txt', size: 200 }), ...Array.from({ length: 250 }, (_, index) => file('new-' + index))]))
+    success(await service.startScan(scope.id)); await service.waitForIdle()
+    expect(paused).toBe(true)
+    expect(await f.entries()).toMatchObject([{ fileId: 'existing', name: 'old.txt', size: 100, path: '/old.txt' }])
+    service.dispose()
+    await f.reopen()
+    expect(await f.entries()).toMatchObject([{ fileId: 'existing', name: 'old.txt', size: 100, path: '/old.txt' }])
+    success(await f.service.resumeScan(scope.id)); await f.service.waitForIdle()
+    expect(f.store.getEntry({ accountId: 'a', fileId: 'existing' })).toMatchObject({ name: 'new.txt', size: 200, path: '/new.txt' })
+    expect(f.store.getScope(scope.id)).toMatchObject({ status: 'completed', entryCount: 251 })
+    expect(f.db.prepare('SELECT COUNT(*) count FROM catalog_staged_entries').get()).toEqual({ count: 0 })
+  })
+
+  it('refreshes timestamps and invalidates old evidence without rewriting unchanged indexed metadata', async () => {
+    const f = fixture(), scope = await f.scope()
+    const files = Array.from({ length: 500 }, (_, index) => file(`f-${index}`))
+    f.trees.set('a:root', listing('root', files)); await f.scan(scope.id)
+    success(await f.service.setTags({ accountId: 'a', fileId: 'f-0', tags: ['keep'] }))
+    success(await f.service.setFavorite({ accountId: 'a', fileId: 'f-0', favorite: true }))
+    initializeStorageAnalysisSchema(f.db)
+    f.db.exec(`UPDATE catalog_entries SET indexed_at=1;
+      INSERT INTO storage_analysis_evidence(account_id,file_id,algorithm,value,size,updated_at,indexed_at,checked_at)
+        VALUES('a','f-0','md5','0123456789abcdef0123456789abcdef',100,2,1,1);
+      CREATE TRIGGER reject_unchanged_metadata BEFORE UPDATE OF parent_id,name,search_name,path,search_path,is_dir,size,created_at,updated_at,file_type
+        ON catalog_entries BEGIN SELECT RAISE(ABORT, 'unchanged metadata was rewritten'); END;
+      CREATE TRIGGER reject_unchanged_edge BEFORE DELETE ON catalog_edges
+        BEGIN SELECT RAISE(ABORT, 'unchanged edge was rewritten'); END;`)
+    await f.scan(scope.id)
+    expect(f.store.getScope(scope.id)).toMatchObject({ status: 'completed', entryCount: 500 })
+    expect(f.store.getEntry({ accountId: 'a', fileId: 'f-0' })).toMatchObject({ name: 'f-0.txt', favorite: true, tags: ['keep'] })
+    expect(f.db.prepare('SELECT COUNT(*) count FROM catalog_entries WHERE indexed_at<=1').get()).toEqual({ count: 0 })
+    expect(f.db.prepare(`SELECT COUNT(*) count FROM storage_analysis_evidence h JOIN catalog_entries e
+      ON e.account_id=h.account_id AND e.file_id=h.file_id AND e.size=h.size AND e.updated_at=h.updated_at AND e.indexed_at=h.indexed_at`).get()).toEqual({ count: 0 })
+    expect(f.db.prepare('SELECT COUNT(*) count FROM storage_analysis_evidence').get()).toEqual({ count: 1 })
+  })
+
+  it('retains an unchanged large subtree after its parent folder is renamed', async () => {
+    const f = fixture(), scope = await f.scope()
+    f.trees.set('a:root', listing('root', [file('dir', 'root', { isDir: true, name: 'old' })]))
+    f.trees.set('a:dir', listing('dir', Array.from({ length: 500 }, (_, index) => file(`child-${index}`, 'dir'))))
+    await f.scan(scope.id)
+    success(await f.service.setTags({ accountId: 'a', fileId: 'child-499', tags: ['keep'] }))
+    f.db.exec(`UPDATE catalog_entries SET indexed_at=1 WHERE parent_id='dir';
+      CREATE TRIGGER reject_child_name_rewrite BEFORE UPDATE OF name ON catalog_entries WHEN OLD.parent_id='dir'
+        BEGIN SELECT RAISE(ABORT, 'unchanged child metadata was rewritten'); END;`)
+    f.trees.set('a:root', listing('root', [file('dir', 'root', { isDir: true, name: 'new' })]))
+    await f.scan(scope.id)
+    expect(f.store.getScope(scope.id)).toMatchObject({ status: 'completed', entryCount: 501 })
+    expect(f.store.getEntry({ accountId: 'a', fileId: 'child-499' })).toMatchObject({ path: '/new/child-499.txt', tags: ['keep'] })
+    expect(f.db.prepare("SELECT COUNT(*) count FROM catalog_entries WHERE parent_id='dir' AND indexed_at<=1").get()).toEqual({ count: 0 })
+  })
+
+  it.each([
+    ['name', { name: 'renamed.txt' }, 'name', 'renamed.txt'],
+    ['path', { path: '/new-path.txt' }, 'path', '/new-path.txt'],
+    ['directory flag', { isDir: true }, 'is_dir', 1],
+    ['size', { size: 200 }, 'size', 200],
+    ['creation time', { createdAt: 7 }, 'created_at', 7],
+    ['update time', { updatedAt: 8 }, 'updated_at', 8],
+    ['file type', { fileType: 'video' }, 'file_type', 'video'],
+  ] as const)('commits a late change in %s rather than treating a large directory as unchanged', async (_label, change, column, expected) => {
+    const f = fixture(), scope = await f.scope()
+    f.trees.set('a:root', listing('root', Array.from({ length: 500 }, (_, index) => file(`f-${index}`))))
+    await f.scan(scope.id)
+    f.store.startScan(scope.id)
+    const cursor = f.store.nextCursor()!
+    f.store.beginDirectory(cursor)
+    const staged: CatalogMetadata[] = Array.from({ length: 500 }, (_, index) => ({
+      accountId: 'a', fileId: `f-${index}`, parentId: 'root', name: `f-${index}.txt`, path: `/f-${index}.txt`,
+      isDir: false, size: 100, createdAt: 1, updatedAt: 2, fileType: 'document', ...(index === 499 ? change : {}),
+    }))
+    for (let index = 0; index < staged.length; index += 200) f.store.writeBatch(cursor, staged.slice(index, index + 200))
+    f.store.finishDirectory(cursor)
+    const row = f.db.prepare('SELECT * FROM catalog_entries WHERE account_id=? AND file_id=?').get('a', 'f-499') as Record<string, unknown>
+    expect(row[column]).toBe(expected)
+  })
+
+  it('rolls back metadata and subtree relocation if the final directory transaction fails', async () => {
+    const f = fixture(), scope = await f.scope()
+    f.trees.set('a:root', listing('root', [file('dir', 'root', { isDir: true, name: 'old' })]))
+    f.trees.set('a:dir', listing('dir', [file('child', 'dir')]))
+    await f.scan(scope.id)
+    f.trees.set('a:root', listing('root', [file('dir', 'root', { isDir: true, name: 'new' }), file('new-file')]))
+    f.db.exec("CREATE TRIGGER fail_catalog_edge BEFORE INSERT ON catalog_edges WHEN NEW.file_id='new-file' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+    await f.scan(scope.id)
+    expect(f.store.getEntry({ accountId: 'a', fileId: 'dir' })?.path).toBe('/old')
+    expect(f.store.getEntry({ accountId: 'a', fileId: 'child' })?.path).toBe('/old/child.txt')
+    expect(f.store.getScope(scope.id)?.status).toBe('error')
+    expect(f.db.prepare('SELECT COUNT(*) count FROM catalog_staged_entries').get()).toEqual({ count: 0 })
+    f.db.exec('DROP TRIGGER fail_catalog_edge')
+    success(await f.service.resumeScan(scope.id)); await f.service.waitForIdle()
+    expect(f.store.getEntry({ accountId: 'a', fileId: 'child' })?.path).toBe('/new/child.txt')
+  })
+
+  it('rejects inconsistent staged identities without replacing the previous directory', async () => {
+    const f = fixture(), scope = await f.scope()
+    f.trees.set('a:root', listing('root', [file('existing')]))
+    await f.scan(scope.id)
+    f.store.startScan(scope.id)
+    const cursor = f.store.nextCursor()!
+    f.store.beginDirectory(cursor)
+    f.store.writeBatch(cursor, [{ accountId: 'a', fileId: 'new', parentId: 'root', name: 'new.txt', path: '/new.txt',
+      isDir: false, size: 1, createdAt: 1, updatedAt: 2, fileType: 'document' }])
+    f.db.prepare("UPDATE catalog_staged_entries SET file_id='different' WHERE scope_id=?").run(scope.id)
+    expect(() => f.store.finishDirectory(cursor)).toThrow(/incomplete or inconsistent/)
+    expect((await f.entries()).map(entry => entry.fileId)).toEqual(['existing'])
+    expect(f.store.nextCursor()?.directoryId).toBe('root')
+  })
+
+  it('upgrades a version 1 catalog without changing indexed entries and can be initialized again', async () => {
+    const f = fixture(), scope = await f.scope()
+    f.trees.set('a:root', listing('root', [file('existing')]))
+    await f.scan(scope.id)
+    f.db.exec('DROP TABLE catalog_staged_entries; UPDATE catalog_schema SET version=1')
+    initializeCatalogSchema(f.db); initializeCatalogSchema(f.db)
+    expect(f.db.prepare('SELECT version FROM catalog_schema').get()).toEqual({ version: 2 })
+    expect(f.store.getEntry({ accountId: 'a', fileId: 'existing' })).toMatchObject({ name: 'existing.txt', path: '/existing.txt' })
+    expect(f.db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   })
 
   it('drops obsolete descendants when a provider replaces a directory identity with a regular file', async () => {

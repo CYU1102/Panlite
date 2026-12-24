@@ -1,6 +1,6 @@
 <template>
   <main class="file-backups-page">
-    <header class="backup-page-heading"><div><h1>文件版本备份</h1><p>将本地目录备份到 WebDAV，按版本找回文件，并在清理前核对引用。</p></div><button class="backup-button primary" type="button" @click="selectPlan(null)">新建备份计划</button></header>
+    <header class="backup-page-heading pl-page-heading"><div><h1>文件版本备份</h1><p>将本地目录备份到 WebDAV，按版本找回文件，并在清理前核对引用。</p></div><button class="backup-button primary" type="button" @click="selectPlan(null)">新建备份计划</button></header>
     <div class="backup-notice">文件版本保存于所选 WebDAV 目录，应用数据库保存版本清单。请同时保留应用快照；仅保留远端对象不能在此界面重建版本。</div>
     <p v-if="listError" class="backup-error" role="alert">{{ listError }} <button class="backup-text-button" type="button" @click="loadPlans">重试计划列表</button></p>
     <div class="backup-layout">
@@ -26,12 +26,12 @@
             <template v-if="preview"><div class="backup-section-heading"><span class="backup-muted">配置 v{{ preview.planVersion }} · {{ formatDate(preview.createdAt) }}</span><span class="backup-badge" :class="preview.complete && preview.executable ? 'success' : 'warning'">{{ !preview.complete ? '范围不完整' : preview.executable ? '可执行' : '不可执行' }}</span></div><div class="backup-metrics"><div><strong>{{ preview.fileCount }}</strong><span>文件 · {{ preview.directoryCount }} 目录</span></div><div><strong>{{ preview.uploadFiles }}</strong><span>上传 · {{ formatSize(preview.uploadBytes) }}</span></div><div><strong>{{ preview.reusedFiles }}</strong><span>复用文件</span></div><div><strong>{{ preview.excludedCount }}</strong><span>排除项</span></div></div>
               <p v-if="preview.unchanged" class="backup-notice success">源内容无变化，执行后复用已有已校验版本，0 上传。</p><ul v-if="preview.failures.length" class="backup-warning-list"><li v-for="(failure, index) in preview.failures.slice(0, 100)" :key="index">{{ failure.path }}：{{ failure.error }}</li></ul><p v-if="preview.failures.length > 100" class="backup-muted">以上显示前 100 / {{ preview.failures.length }} 项错误，请先处理读取失败的范围后重试。</p>
               <div v-if="previewPageLoading" class="backup-empty" role="status">正在读取本页备份清单…</div><BackupFileTable v-else-if="previewItems.length" :items="previewItems" preview /><BackupPager :page="previewPage" :total="previewTotal" :busy="previewPageLoading || executing" label="备份清单" @change="loadPreviewPage" />
-              <label class="backup-checkbox"><input v-model="backupConfirmed" type="checkbox" aria-label="确认备份预演" :disabled="actionLocked || dirty || !preview.executable || previewStale || previewPageLoading" />我已核对以上配置和文件范围，提交此预演版本</label><button class="backup-button primary" type="button" :disabled="actionLocked || dirty || !preview.executable || previewStale || previewPageLoading || !backupConfirmed" @click="executeBackup">{{ executing ? '正在提交备份…' : '确认执行备份' }}</button><p v-if="previewStale" class="backup-error">源内容或版本状态已变化，请重新生成备份预演。</p>
+              <label class="backup-checkbox"><input v-model="backupConfirmed" type="checkbox" aria-label="确认备份预演" :disabled="!canConfirmBackup" />我已核对以上配置和文件范围，提交此预演版本</label><button class="backup-button primary" type="button" :disabled="!canConfirmBackup || !backupConfirmed" @click="executeBackup">{{ executing ? '正在提交备份…' : '确认执行备份' }}</button><p v-if="previewStale" class="backup-error">源内容或版本状态已变化，请重新生成备份预演。</p>
             </template>
           </section>
-          <FileBackupVersions v-show="activeTab === 'versions'" :key="`versions:${savedPlan.id}`" class="backup-panel" :plan-id="savedPlan.id" :busy="actionLocked" :refresh-key="refreshKey" :requested-snapshot-id="requestedSnapshotId" :selected-snapshots="selectedSnapshots" @selection="selectedSnapshots = $event" @job="acceptJob" />
+          <FileBackupVersions v-show="activeTab === 'versions'" :key="`versions:${savedPlan.id}`" class="backup-panel" :active="activeTab === 'versions'" :plan-id="savedPlan.id" :busy="actionLocked" :refresh-key="refreshKey" :requested-snapshot-id="requestedSnapshotId" :selected-snapshots="selectedSnapshots" @selection="selectedSnapshots = $event" @job="acceptJob" />
           <FileBackupRetention v-show="activeTab === 'retention'" :key="`retention:${savedPlan.id}`" class="backup-panel" :plan="savedPlan" :busy="actionLocked || dirty" :selected-snapshots="selectedSnapshots" @job="acceptJob" />
-          <FileBackupJobs v-show="activeTab === 'jobs'" :key="`jobs:${savedPlan.id}`" class="backup-panel" :jobs="jobs" :loading="jobsLoading" :error="jobsError" :requested-job-id="requestedJobId" :refresh-key="jobRefreshKey" @refresh="refreshJobs" @updated="updateJob" />
+          <FileBackupJobs v-show="activeTab === 'jobs'" :key="`jobs:${savedPlan.id}`" class="backup-panel" :active="activeTab === 'jobs'" :jobs="jobs" :loading="jobsLoading" :error="jobsError" :requested-job-id="requestedJobId" :refresh-key="jobRefreshKey" @refresh="loadJobs()" @updated="updateJob" />
         </template>
       </section>
     </div>
@@ -45,6 +45,7 @@ import type { FileBackupJob, FileBackupPlan, FileBackupPlanInput, FileBackupPrev
 import { formatFileSize } from '@shared/utils'
 import { fileBackupsApi } from '../api/file-backups'
 import { electronApi } from '../api/ipc'
+import { useCatalogPage } from '../composables/useCatalogPage'
 import CatalogScopePicker from '../components/CatalogScopePicker.vue'
 import BackupPager from '../components/BackupPager.vue'
 import BackupFileTable from '../components/BackupFileTable.vue'
@@ -57,7 +58,13 @@ const accounts = ref<Omit<DriveAccount, 'credential'>[]>([]), accountsLoading = 
 const draft = reactive({ name: '', sourcePath: '', target: null as FileBackupTarget | null, excludeText: '', keepLast: 5, keepDays: 30 })
 const saving = ref(false), pickingSource = ref(false), pickerOpen = ref(false), formError = ref(''), deleteConfirm = ref(false), notice = ref(''), reusedSnapshotId = ref('')
 const jobs = ref<FileBackupJob[]>([]), jobsLoading = ref(false), jobsError = ref(''), refreshKey = ref(0), jobRefreshKey = ref(0), selectedSnapshots = ref<FileBackupSnapshot[]>([]), requestedSnapshotId = ref(''), requestedJobId = ref('')
-const preview = ref<FileBackupPreview | null>(null), previewItems = ref<FileBackupPreviewItem[]>([]), previewPage = ref(1), previewTotal = ref(0), previewLoading = ref(false), previewPageLoading = ref(false), backupError = ref(''), backupConfirmed = ref(false), previewStale = ref(false), executing = ref(false)
+const previewList = useCatalogPage<{ preview: FileBackupPreview; items: FileBackupPreviewItem[] }>(50)
+const { page: previewPage, total: previewTotal, loading: previewPageLoading, error: previewPageError } = previewList
+const initialPreview = ref<FileBackupPreview | null>(null)
+const preview = computed(() => previewList.data.value?.preview ?? initialPreview.value)
+const previewItems = computed(() => previewList.data.value?.items ?? [])
+const previewLoading = ref(false), backupActionError = ref(''), backupConfirmed = ref(false), previewStale = ref(false), executing = ref(false)
+const backupError = computed(() => previewPageError.value || backupActionError.value)
 const tabs = [{ key: 'backup', label: '备份预演' }, { key: 'versions', label: '版本与恢复' }, { key: 'retention', label: '版本清理' }, { key: 'jobs', label: '作业报告' }] as const
 const activeTab = ref<(typeof tabs)[number]['key']>('backup'), operations = reactive(new Set<string>())
 const webdavAccounts = computed(() => accounts.value.filter(account => account.platform === 'webdav'))
@@ -66,16 +73,18 @@ const actionLocked = computed(() => !!selectedId.value && (running.value || jobs
 const configurationLocked = computed(() => actionLocked.value || saving.value || executing.value || previewLoading.value)
 const fingerprint = () => JSON.stringify({ name: draft.name, sourcePath: draft.sourcePath, target: draft.target, exclude: draft.excludeText, keepLast: draft.keepLast, keepDays: draft.keepDays })
 const savedFingerprint = ref(''), dirty = computed(() => fingerprint() !== savedFingerprint.value)
+const canConfirmBackup = computed(() => !!preview.value?.executable && !actionLocked.value && !dirty.value && !previewStale.value && !previewPageLoading.value)
 const formatSize = formatFileSize
-let alive = true, selectionVersion = 0, listVersion = 0, accountVersion = 0, jobsVersion = 0, previewVersion = 0, previewPageVersion = 0, sourceVersion = 0
+let alive = true, selectionVersion = 0, listVersion = 0, accountVersion = 0, previewVersion = 0, sourceVersion = 0
+let pendingJobs: Promise<void> | undefined
 let poll: ReturnType<typeof setInterval> | undefined
 function errorText(cause: unknown) { return cause instanceof Error ? cause.message : String(cause) }
 function formatDate(value: number) { return new Date(value).toLocaleString('zh-CN') }
 function accountLabel(id: string) { return accounts.value.find(account => account.id === id)?.nickname || '账号不可用' }
-function resetPreview() { previewVersion++; previewPageVersion++; preview.value = null; previewItems.value = []; previewTotal.value = 0; previewPage.value = 1; previewLoading.value = false; previewPageLoading.value = false; backupConfirmed.value = false; previewStale.value = false; backupError.value = '' }
+function resetPreview() { previewVersion++; initialPreview.value = null; previewList.reset(); previewLoading.value = false; backupConfirmed.value = false; previewStale.value = false; backupActionError.value = '' }
 function applyDraft(plan: FileBackupPlan | null) { Object.assign(draft, { name: plan?.name || '', sourcePath: plan?.sourcePath || '', target: plan ? { ...plan.target } : null, excludeText: plan?.exclude.join('\n') || '', keepLast: plan?.keepLast ?? 5, keepDays: plan?.keepDays ?? 30 }); savedFingerprint.value = plan ? fingerprint() : '' }
 function selectPlan(plan: FileBackupPlan | null) {
-  selectionVersion++; jobsVersion++; sourceVersion++; selectedId.value = plan?.id || ''; savedPlan.value = plan; applyDraft(plan); resetPreview(); jobs.value = []; jobsError.value = ''; jobsLoading.value = false; formError.value = ''; notice.value = ''; reusedSnapshotId.value = ''; selectedSnapshots.value = []; requestedSnapshotId.value = ''; requestedJobId.value = ''; pickerOpen.value = false; deleteConfirm.value = false; saving.value = false; pickingSource.value = false; executing.value = false; activeTab.value = 'backup'; if (plan) void loadJobs()
+  selectionVersion++; sourceVersion++; pendingJobs = undefined; selectedId.value = plan?.id || ''; savedPlan.value = plan; applyDraft(plan); resetPreview(); jobs.value = []; jobsError.value = ''; jobsLoading.value = false; formError.value = ''; notice.value = ''; reusedSnapshotId.value = ''; selectedSnapshots.value = []; requestedSnapshotId.value = ''; requestedJobId.value = ''; pickerOpen.value = false; deleteConfirm.value = false; saving.value = false; pickingSource.value = false; executing.value = false; activeTab.value = 'backup'; if (plan) void loadJobs()
 }
 async function loadPlans() {
   const version = ++listVersion; listLoading.value = true; listError.value = ''
@@ -117,50 +126,87 @@ async function removePlan() {
   catch (cause) { if (alive && selection === selectionVersion) formError.value = errorText(cause) }
   finally { operations.delete(id) }
 }
-async function loadJobs(quiet = false) {
-  const id = selectedId.value; if (!id) return
-  const version = ++jobsVersion, selection = selectionVersion; if (!quiet) jobsLoading.value = true
+function loadJobs(quiet = false) {
+  const id = selectedId.value
+  if (!id) return
+  if (!quiet) jobsLoading.value = true
+  if (pendingJobs) return pendingJobs
+  const selection = selectionVersion
   const observedJobs = new Map(jobs.value.map(job => [job.id, job]))
-  try {
-    const result = await fileBackupsApi.listJobs(id); if (!alive || selection !== selectionVersion || version !== jobsVersion) return; if (!result.success) throw new Error(result.error)
+  pendingJobs = (async () => {
+    const result = await fileBackupsApi.listJobs(id)
+    if (!alive || selection !== selectionVersion) return
+    if (!result.success) throw new Error(result.error)
     // A report or submission may have supplied newer state while this list was in flight.
     const latestJobs = new Map(jobs.value.map(job => [job.id, job]))
     const merged = result.jobs.map(job => { const latest = latestJobs.get(job.id); return latest && latest !== observedJobs.get(job.id) ? latest : job })
     for (const job of jobs.value) if (!observedJobs.has(job.id) && !merged.some(item => item.id === job.id)) merged.unshift(job)
     const changed = merged.some(job => { const previous = latestJobs.get(job.id); return previous && (previous.status !== job.status || previous.taskStatus !== job.taskStatus) })
-    jobs.value = merged; jobsError.value = ''; if (changed) refreshKey.value++
-  }
-  catch (cause) { if (alive && selection === selectionVersion && version === jobsVersion) jobsError.value = errorText(cause) }
-  finally { if (alive && version === jobsVersion) jobsLoading.value = false }
+    jobs.value = merged
+    jobsError.value = ''
+    if (changed) refreshKey.value++
+    if (activeTab.value === 'jobs') jobRefreshKey.value++
+  })().catch(cause => {
+    if (alive && selection === selectionVersion) jobsError.value = errorText(cause)
+  }).finally(() => {
+    if (alive && selection === selectionVersion) {
+      pendingJobs = undefined
+      jobsLoading.value = false
+    }
+  })
+  return pendingJobs
 }
-async function refreshJobs() { await loadJobs(); if (alive) jobRefreshKey.value++ }
 function updateJob(job: FileBackupJob) { if (job.planId !== selectedId.value) return; const index = jobs.value.findIndex(item => item.id === job.id); if (index >= 0) { const previous = jobs.value[index]; const changed = previous.status !== job.status || previous.taskStatus !== job.taskStatus; jobs.value.splice(index, 1, job); if (changed) refreshKey.value++ } }
 function acceptJob(job: FileBackupJob) { if (job.planId !== selectedId.value) return; const index = jobs.value.findIndex(item => item.id === job.id); if (index >= 0) jobs.value.splice(index, 1, job); else jobs.value.unshift(job); requestedJobId.value = job.id; activeTab.value = 'jobs'; refreshKey.value++; resetPreview(); notice.value = '作业已提交，可在任务日志中暂停、恢复或取消。'; void loadJobs(true) }
 async function generatePreview() {
   if (!savedPlan.value || actionLocked.value || dirty.value || previewLoading.value) return
   resetPreview(); const version = ++previewVersion, id = savedPlan.value.id; previewLoading.value = true; operations.add(id); notice.value = ''
-  try { const result = await fileBackupsApi.previewBackup(id); if (!alive || version !== previewVersion) return; if (!result.success) throw new Error(result.error); preview.value = result.preview; await loadPreviewPage(1) }
-  catch (cause) { if (alive && version === previewVersion) backupError.value = errorText(cause) }
+  try { const result = await fileBackupsApi.previewBackup(id); if (!alive || version !== previewVersion) return; if (!result.success) throw new Error(result.error); initialPreview.value = result.preview; await loadPreviewPage(1) }
+  catch (cause) { if (alive && version === previewVersion) backupActionError.value = errorText(cause) }
   finally { operations.delete(id); if (alive && version === previewVersion) previewLoading.value = false }
 }
-async function loadPreviewPage(targetPage: number) {
-  const current = preview.value; if (!current) return
-  const version = ++previewPageVersion, generation = previewVersion; previewPageLoading.value = true; backupConfirmed.value = false
-  try { const result = await fileBackupsApi.getBackupPreview({ previewId: current.id, page: targetPage, pageSize: 50 }); if (!alive || version !== previewPageVersion || generation !== previewVersion) return; if (!result.success) throw new Error(result.error); preview.value = result.preview; previewTotal.value = result.total; const last = Math.max(1, Math.ceil(result.total / 50)); if (targetPage > last) { await loadPreviewPage(last); return }; previewItems.value = result.items; previewPage.value = result.page; backupError.value = '' }
-  catch (cause) { if (alive && version === previewPageVersion) { backupError.value = errorText(cause); previewItems.value = []; previewStale.value = true } }
-  finally { if (alive && version === previewPageVersion) previewPageLoading.value = false }
+function loadPreviewPage(targetPage: number) {
+  const previewId = preview.value?.id
+  if (!previewId) return
+  backupConfirmed.value = false
+  backupActionError.value = ''
+  return previewList.load(targetPage, async (page, pageSize) => {
+    const result = await fileBackupsApi.getBackupPreview({ previewId, page, pageSize })
+    if (!result.success) throw new Error(result.error)
+    return { data: { preview: result.preview, items: result.items }, total: result.total, page: result.page }
+  })
 }
 async function executeBackup() {
-  const current = preview.value; if (!current?.executable || !backupConfirmed.value || actionLocked.value || dirty.value || previewStale.value || previewPageLoading.value) return
-  const selection = selectionVersion, id = current.planId; operations.add(id); executing.value = true; backupError.value = ''
-  try { const result = await fileBackupsApi.executeBackup({ planId: id, previewId: current.id }); if (!result.success) throw new Error(result.error); if (!alive || selection !== selectionVersion) return; resetPreview(); refreshKey.value++; if (result.unchanged) { notice.value = '源内容无变化，复用已有已校验版本，0 上传。'; reusedSnapshotId.value = result.snapshot.id } else { notice.value = '备份已提交，请在作业报告中查看校验结果。'; await loadJobs(); if (!alive || selection !== selectionVersion) return; requestedJobId.value = jobs.value.find(job => job.snapshotId === result.snapshot.id)?.id || ''; activeTab.value = 'jobs' }; void loadPlans() }
-  catch (cause) { if (alive && selection === selectionVersion) { backupError.value = errorText(cause); previewStale.value = true; backupConfirmed.value = false } }
+  const current = preview.value; if (!current || !canConfirmBackup.value || !backupConfirmed.value) return
+  const selection = selectionVersion, id = current.planId; operations.add(id); executing.value = true; backupActionError.value = ''
+  try {
+    const result = await fileBackupsApi.executeBackup({ planId: id, previewId: current.id })
+    if (!result.success) throw new Error(result.error)
+    if (!alive || selection !== selectionVersion) return
+    resetPreview()
+    refreshKey.value++
+    if (result.unchanged) {
+      notice.value = '源内容无变化，复用已有已校验版本，0 上传。'
+      reusedSnapshotId.value = result.snapshot.id
+    } else {
+      notice.value = '备份已提交，请在作业报告中查看校验结果。'
+      await pendingJobs
+      if (!alive || selection !== selectionVersion) return
+      await loadJobs()
+      if (!alive || selection !== selectionVersion) return
+      requestedJobId.value = jobs.value.find(job => job.snapshotId === result.snapshot.id)?.id || ''
+      activeTab.value = 'jobs'
+    }
+    void loadPlans()
+  }
+  catch (cause) { if (alive && selection === selectionVersion) { backupActionError.value = errorText(cause); previewStale.value = true; backupConfirmed.value = false } }
   finally { operations.delete(id); if (alive && selection === selectionVersion) executing.value = false }
 }
 function showSnapshot(id: string) { requestedSnapshotId.value = id; activeTab.value = 'versions' }
 watch(fingerprint, () => { backupConfirmed.value = false; if (preview.value && dirty.value) previewStale.value = true })
-onMounted(async () => { const initialDraft = fingerprint(), initialSelection = selectionVersion; await Promise.all([loadPlans(), loadAccounts()]); if (!alive) return; if (plans.value.length && selectionVersion === initialSelection && fingerprint() === initialDraft) selectPlan(plans.value[0]); poll = setInterval(() => { if (selectedId.value && !jobsLoading.value) { void loadJobs(true); jobRefreshKey.value++ } }, 5000) })
-onBeforeUnmount(() => { alive = false; selectionVersion++; listVersion++; accountVersion++; jobsVersion++; previewVersion++; previewPageVersion++; sourceVersion++; if (poll) clearInterval(poll) })
+watch(previewPageError, error => { if (error) previewStale.value = true }, { flush: 'sync' })
+onMounted(async () => { const initialDraft = fingerprint(), initialSelection = selectionVersion; await Promise.all([loadPlans(), loadAccounts()]); if (!alive) return; if (plans.value.length && selectionVersion === initialSelection && fingerprint() === initialDraft) selectPlan(plans.value[0]); poll = setInterval(() => { if (!pendingJobs) void loadJobs(true) }, 5000) })
+onBeforeUnmount(() => { alive = false; if (poll) clearInterval(poll) })
 </script>
 
 <style src="../styles/file-backups.css"></style>

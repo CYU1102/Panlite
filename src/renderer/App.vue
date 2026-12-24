@@ -1,54 +1,104 @@
 <template>
-  <div class="app-shell">
-    <!-- Left sidebar -->
-    <aside class="sidebar">
+  <div class="app-shell" :class="{ 'is-collapsed': sidebarCollapsed }">
+    <aside class="sidebar" aria-label="应用导航">
       <div class="sidebar-logo">
         <div class="logo-icon">P</div>
-        <span class="logo-text">PanLite</span>
+        <div v-if="!sidebarCollapsed" class="logo-copy">
+          <span class="logo-text">PanLite</span>
+        </div>
       </div>
-      <SideMenu />
+      <SideMenu :collapsed="sidebarCollapsed" />
+      <div class="sidebar-actions">
+        <el-tooltip :content="themeActionLabel" placement="right" :disabled="!sidebarCollapsed">
+          <button class="shell-action theme-action" type="button" :aria-label="themeActionLabel" @click="appStore.toggleTheme()">
+            <component :is="appStore.theme === 'dark' ? Sun : Moon" :size="16" />
+            <span v-if="!sidebarCollapsed">{{ appStore.theme === 'dark' ? '浅色外观' : '深色外观' }}</span>
+          </button>
+        </el-tooltip>
+        <el-tooltip :content="compactViewport ? '窄窗口自动收起导航' : collapseActionLabel" placement="right">
+          <button
+            class="shell-action collapse-action"
+            type="button"
+            :aria-label="collapseActionLabel"
+            :aria-expanded="!sidebarCollapsed"
+            :disabled="compactViewport"
+            @click="toggleSidebar"
+          >
+            <component :is="sidebarCollapsed ? PanelLeftOpen : PanelLeftClose" :size="16" />
+          </button>
+        </el-tooltip>
+      </div>
     </aside>
 
-    <!-- Right area -->
     <div class="main-area">
-      <!-- 文件管理页专属工具栏；其他页面使用自己的页面级操作区 -->
       <header v-if="showTopBar" class="topbar-wrapper">
         <TopBar />
       </header>
 
-      <!-- Content -->
-      <main class="content-area">
+      <main id="main-content" class="content-area" :class="{ 'with-topbar': showTopBar }" aria-label="页面内容">
         <router-view />
       </main>
 
-      <!-- Status bar -->
       <footer class="statusbar-wrapper">
         <StatusBar />
       </footer>
     </div>
+    <CommandPalette />
     <AppLockOverlay />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElNotification } from 'element-plus'
+import { Moon, Sun, PanelLeftOpen, PanelLeftClose } from 'lucide-vue-next'
 import TopBar from './components/TopBar.vue'
 import SideMenu from './components/SideMenu.vue'
 import StatusBar from './components/StatusBar.vue'
 import AppLockOverlay from './components/AppLockOverlay.vue'
+import CommandPalette from './components/CommandPalette.vue'
 import { electronApi } from './api/ipc'
 import { useAppStore } from './stores/app'
 
 const router = useRouter()
 const appStore = useAppStore()
 const showTopBar = computed(() => router.currentRoute.value.path === '/files')
+const sidebarPreferenceKey = 'panlite:sidebar-collapsed'
+function readSidebarPreference() {
+  try { return localStorage.getItem(sidebarPreferenceKey) === 'true' } catch { return false }
+}
+const manuallyCollapsed = ref(readSidebarPreference())
+const compactMedia = window.matchMedia('(max-width: 820px)')
+const compactViewport = ref(compactMedia.matches)
+const sidebarCollapsed = computed(() => manuallyCollapsed.value || compactViewport.value)
+const collapseActionLabel = computed(() => sidebarCollapsed.value ? '展开导航' : '收起导航')
+const themeActionLabel = computed(() => appStore.theme === 'dark' ? '切换至浅色外观' : '切换至深色外观')
+
+function toggleSidebar() {
+  manuallyCollapsed.value = !manuallyCollapsed.value
+  try { localStorage.setItem(sidebarPreferenceKey, String(manuallyCollapsed.value)) } catch { /* ignore */ }
+}
+
+function updateCompactViewport(event: MediaQueryListEvent) { compactViewport.value = event.matches }
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    appStore.commandPaletteOpen = !appStore.commandPaletteOpen
+  }
+}
+
 let unsubscribeNavigate: (() => void) | undefined
 let unsubscribeClipboard: (() => void) | undefined
+let unsubscribeTask: (() => void) | undefined
 
 onMounted(() => {
+  compactMedia.addEventListener('change', updateCompactViewport)
+  window.addEventListener('keydown', onGlobalKeydown)
   void appStore.loadTheme()
+  void appStore.refreshActiveTaskCount()
+  unsubscribeTask = electronApi.onTaskUpdated?.(() => { void appStore.refreshActiveTaskCount() })
   unsubscribeNavigate = electronApi.onAppNavigate((path) => {
     if (typeof path === 'string' && path.startsWith('/')) void router.push(path)
   })
@@ -70,13 +120,15 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  compactMedia.removeEventListener('change', updateCompactViewport)
+  window.removeEventListener('keydown', onGlobalKeydown)
+  unsubscribeTask?.()
   unsubscribeNavigate?.()
   unsubscribeClipboard?.()
 })
 </script>
 
 <style>
-/* ── Reset & Global ── */
 *,
 *::before,
 *::after {
@@ -96,55 +148,13 @@ html, body, #app {
   -webkit-font-smoothing: antialiased;
 }
 
-/* ── Scrollbar ── */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--pl-border);
-  border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--pl-text-muted);
-}
-
-/* ── Element Plus overrides ── */
-.el-button {
-  font-weight: 500;
-  border-radius: var(--pl-radius-control);
-  --el-button-hover-text-color: var(--pl-primary-hover);
-}
-.el-button--primary {
-  --el-button-bg-color: var(--pl-primary);
-  --el-button-border-color: var(--pl-primary);
-  --el-button-hover-bg-color: var(--pl-primary-hover);
-  --el-button-hover-border-color: var(--pl-primary-hover);
-  --el-button-active-bg-color: #1d4ed8;
-}
-.el-input__wrapper {
-  border-radius: var(--pl-radius-control);
-  box-shadow: 0 0 0 1px var(--pl-border) inset;
-  transition: box-shadow 0.15s ease, background 0.15s ease;
-}
-.el-input__wrapper:hover,
-.el-input__wrapper.is-focus {
-  box-shadow: 0 0 0 1px rgba(52, 120, 246, 0.45) inset, 0 0 0 3px rgba(52, 120, 246, 0.09);
-}
-.el-dialog {
-  border-radius: 18px;
-  overflow: hidden;
-}
-.el-message-box {
-  border-radius: 16px;
-}
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--pl-border-strong); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--pl-text-muted); }
 </style>
 
 <style scoped>
-/* ── Shell layout ── */
 .app-shell {
   display: flex;
   height: 100vh;
@@ -152,66 +162,98 @@ html, body, #app {
   overflow: hidden;
 }
 
-/* ── Sidebar ── */
 .sidebar {
   width: 220px;
   min-width: 220px;
-  background: var(--pl-surface-subtle);
+  background: var(--pl-sidebar-bg);
   border-right: 1px solid var(--pl-border);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transition: width .16s ease, min-width .16s ease;
 }
 
 .sidebar-logo {
-  height: 72px;
+  height: 54px;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 22px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--pl-border);
   flex-shrink: 0;
 }
 
 .logo-icon {
-  width: 34px;
-  height: 34px;
-  background: linear-gradient(145deg, var(--pl-primary), #5865e9);
-  border-radius: 11px;
+  width: 30px;
+  height: 30px;
+  background: var(--pl-primary-gradient);
+  border-radius: var(--pl-radius-sm);
   display: flex;
   align-items: center;
   justify-content: center;
   color: #fff;
   font-weight: 700;
-  font-size: 16px;
+  font-size: 15px;
   flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
 }
 
+.logo-copy { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .logo-text {
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--pl-text);
-  letter-spacing: 0.5px;
+  letter-spacing: -0.02em;
 }
 
-/* ── Main area ── */
+.sidebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--pl-border);
+  flex-shrink: 0;
+}
+.shell-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--pl-radius-sm);
+  background: transparent;
+  color: var(--pl-text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--pl-font-xs);
+  transition: background .14s ease, color .14s ease;
+}
+.shell-action:hover { background: var(--pl-hover); color: var(--pl-text); }
+.shell-action:disabled { opacity: .4; cursor: default; }
+.theme-action { flex: 1; justify-content: flex-start; padding: 0 8px; }
+.collapse-action { width: 32px; flex-shrink: 0; }
+
+.is-collapsed .sidebar { width: 68px; min-width: 68px; }
+.is-collapsed .sidebar-logo { justify-content: center; padding: 0; }
+.is-collapsed .sidebar-actions { flex-direction: column; padding: 8px; }
+.is-collapsed .theme-action { flex: none; width: 34px; justify-content: center; padding: 0; }
+
 .main-area {
   flex: 1;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   min-width: 0;
+  background: var(--pl-main-bg);
 }
 
 .topbar-wrapper {
-  height: 72px;
-  min-height: 72px;
-  background: var(--pl-surface);
-  border-bottom: 1px solid var(--pl-border);
-  box-shadow: var(--pl-shadow-card);
+  min-height: 0;
+  background: transparent;
   display: flex;
   align-items: center;
-  padding: 0 26px;
+  padding: 12px 20px 0;
   flex-shrink: 0;
 }
 
@@ -220,69 +262,42 @@ html, body, #app {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 22px 24px 18px;
-  background: var(--pl-page-bg);
+  padding: 18px 20px 14px;
+  background: transparent;
 }
-
-.content-area > * {
-  min-width: 0;
-  min-height: 0;
-}
+.content-area.with-topbar { padding-top: 10px; }
+.content-area > * { min-width: 0; min-height: 0; }
 
 .statusbar-wrapper {
-  height: 34px;
-  min-height: 34px;
+  height: 32px;
+  min-height: 32px;
   background: var(--pl-surface-subtle);
   border-top: 1px solid var(--pl-border);
   display: flex;
   align-items: center;
-  padding: 0 22px;
+  padding: 0 16px;
   flex-shrink: 0;
 }
 
 @media (max-width: 1100px) {
-  .sidebar {
-    width: 196px;
-    min-width: 196px;
-  }
-
-  .topbar-wrapper {
-    padding: 0 18px;
-  }
-
-  .content-area {
-    padding: 18px;
-  }
+  .sidebar { width: 200px; min-width: 200px; }
+  .topbar-wrapper { padding: 10px 16px 0; }
+  .content-area { padding: 14px 16px 12px; }
 }
 
 @media (max-width: 960px) {
-  .sidebar {
-    width: 176px;
-    min-width: 176px;
-  }
-
-  .topbar-wrapper {
-    height: 68px;
-    min-height: 68px;
-    padding: 0 14px;
-  }
-
-  .content-area {
-    padding: 14px;
-  }
+  .sidebar { width: 180px; min-width: 180px; }
+  .topbar-wrapper { padding: 10px 14px 0; }
+  .content-area { padding: 12px 14px; }
 }
 
 @media (max-width: 820px) {
-  .sidebar { width: 76px; min-width: 76px; }
-  .sidebar-logo { justify-content: center; padding: 0; }
-  .logo-text { display: none; }
   .content-area { padding: 12px; }
 }
 
 @media (max-height: 700px) {
-  .sidebar-logo { height: 58px; }
-  .topbar-wrapper { height: 58px; min-height: 58px; }
-  .content-area { padding-top: 12px; padding-bottom: 12px; }
+  .sidebar-logo { height: 48px; }
+  .content-area { padding-top: 10px; padding-bottom: 10px; }
   .statusbar-wrapper { height: 28px; min-height: 28px; }
 }
 </style>

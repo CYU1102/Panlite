@@ -18,9 +18,8 @@ export function initializeCatalogSchema(db: Database.Database): void {
       INSERT INTO catalog_schema (version) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM catalog_schema);
     `)
     const { version } = db.prepare('SELECT version FROM catalog_schema').get() as { version: number }
-    if (version > 1) throw new Error('Unsupported catalog schema version')
-    if (version === 1) return
-    db.exec(`
+    if (version > 2) throw new Error('Unsupported catalog schema version')
+    if (version === 0) db.exec(`
       CREATE TABLE catalog_accounts (id TEXT PRIMARY KEY, nickname TEXT NOT NULL, platform TEXT NOT NULL, status TEXT NOT NULL);
       CREATE TABLE catalog_scopes (
         id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES catalog_accounts(id) ON DELETE CASCADE,
@@ -73,6 +72,17 @@ export function initializeCatalogSchema(db: Database.Database): void {
       );
       CREATE INDEX catalog_collection_identity ON catalog_collection_members(account_id, file_id);
       UPDATE catalog_schema SET version = 1;
+    `)
+    if (version < 2) db.exec(`
+      CREATE TABLE catalog_staged_entries (
+        scope_id TEXT NOT NULL REFERENCES catalog_scopes(id) ON DELETE CASCADE,
+        directory_id TEXT NOT NULL, file_id TEXT NOT NULL, account_id TEXT NOT NULL,
+        parent_id TEXT NOT NULL, name TEXT NOT NULL, search_name TEXT NOT NULL, path TEXT NOT NULL, search_path TEXT NOT NULL, is_dir INTEGER NOT NULL,
+        size INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        indexed_at INTEGER NOT NULL, file_type TEXT NOT NULL,
+        PRIMARY KEY(scope_id,directory_id,file_id)
+      );
+      UPDATE catalog_schema SET version = 2;
     `)
   })()
 }
@@ -135,6 +145,7 @@ export class CatalogStore {
       const row = this.getScopeRow(id)!
       this.db.prepare('DELETE FROM catalog_queue WHERE scope_id=?').run(id)
       this.db.prepare('DELETE FROM catalog_candidates WHERE scope_id=?').run(id)
+      this.db.prepare('DELETE FROM catalog_staged_entries WHERE scope_id=?').run(id)
       this.db.prepare("UPDATE catalog_scopes SET status='running',generation=generation+1,last_scan_at=?,updated_at=? WHERE id=?").run(this.now(), this.now(), id)
       this.db.prepare('INSERT INTO catalog_queue(scope_id,directory_id,path) VALUES(?,?,?)').run(id, row.root_id, row.root_path)
     })()
@@ -155,23 +166,21 @@ export class CatalogStore {
     return !!this.db.prepare("SELECT 1 FROM catalog_scopes WHERE id=? AND generation=? AND status='running'").get(cursor.scopeId, cursor.generation)
   }
   beginDirectory(cursor: CatalogCursor): void {
-    this.db.prepare('DELETE FROM catalog_candidates WHERE scope_id=? AND parent_id=?').run(cursor.scopeId, cursor.directoryId)
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM catalog_candidates WHERE scope_id=? AND parent_id=?').run(cursor.scopeId, cursor.directoryId)
+      this.db.prepare('DELETE FROM catalog_staged_entries WHERE scope_id=? AND directory_id=?').run(cursor.scopeId, cursor.directoryId)
+    })()
   }
-  /** Small transactions allow the service to yield between batches. Until finishDirectory, old edges remain authoritative. */
+  /** Small transactions stage metadata without changing the visible entries or old edges. */
   writeBatch(cursor: CatalogCursor, files: CatalogMetadata[]): void {
-    const upsert = this.db.prepare(`INSERT INTO catalog_entries(account_id,file_id,parent_id,name,search_name,path,search_path,is_dir,size,created_at,updated_at,indexed_at,file_type)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,file_id) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,
-      search_name=excluded.search_name,path=excluded.path,search_path=excluded.search_path,is_dir=excluded.is_dir,size=excluded.size,
-      created_at=excluded.created_at,updated_at=excluded.updated_at,indexed_at=excluded.indexed_at,file_type=excluded.file_type`)
+    const stage = this.db.prepare(`INSERT INTO catalog_staged_entries(scope_id,directory_id,file_id,account_id,parent_id,name,search_name,path,search_path,is_dir,size,created_at,updated_at,indexed_at,file_type)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scope_id,directory_id,file_id) DO UPDATE SET account_id=excluded.account_id,parent_id=excluded.parent_id,
+      name=excluded.name,search_name=excluded.search_name,path=excluded.path,search_path=excluded.search_path,is_dir=excluded.is_dir,size=excluded.size,created_at=excluded.created_at,
+      updated_at=excluded.updated_at,indexed_at=excluded.indexed_at,file_type=excluded.file_type`)
     const candidate = this.db.prepare('INSERT OR IGNORE INTO catalog_candidates(scope_id,parent_id,file_id) VALUES(?,?,?)')
     this.db.transaction(() => {
       for (const file of files) {
-        if (file.isDir) {
-          const old = (this.db.prepare('SELECT path FROM catalog_entries WHERE account_id=? AND file_id=?').get(file.accountId, file.fileId)
-            ?? this.db.prepare('SELECT root_path path FROM catalog_scopes WHERE account_id=? AND root_id=?').get(file.accountId, file.fileId)) as { path: string } | undefined
-          if (old && old.path !== file.path) this.relocateSubtree(file.accountId, file.fileId, old.path, file.path)
-        }
-        upsert.run(file.accountId, file.fileId, file.parentId, file.name, file.name.toLowerCase(), file.path, file.path.toLowerCase(),
+        stage.run(cursor.scopeId, cursor.directoryId, file.fileId, file.accountId, file.parentId, file.name, file.name.toLowerCase(), file.path, file.path.toLowerCase(),
           Number(file.isDir), file.size, file.createdAt, file.updatedAt, this.now(), file.fileType)
         candidate.run(cursor.scopeId, cursor.directoryId, file.fileId)
       }
@@ -198,14 +207,62 @@ export class CatalogStore {
   }
   finishDirectory(cursor: CatalogCursor): void {
     this.db.transaction(() => {
-      this.db.prepare('DELETE FROM catalog_edges WHERE scope_id=? AND parent_id=?').run(cursor.scopeId, cursor.directoryId)
-      this.db.prepare('INSERT INTO catalog_edges SELECT scope_id,parent_id,file_id FROM catalog_candidates WHERE scope_id=? AND parent_id=?').run(cursor.scopeId, cursor.directoryId)
+      const stagedCount = (this.db.prepare('SELECT COUNT(*) count FROM catalog_staged_entries WHERE scope_id=? AND directory_id=?').get(cursor.scopeId, cursor.directoryId) as { count: number }).count
+      const count = (this.db.prepare('SELECT COUNT(*) count FROM catalog_candidates WHERE scope_id=? AND parent_id=?').get(cursor.scopeId, cursor.directoryId) as { count: number }).count
+      const unmatched = this.db.prepare(`SELECT 1 FROM catalog_staged_entries s WHERE s.scope_id=? AND s.directory_id=?
+        AND (s.account_id<>? OR s.parent_id<>? OR NOT EXISTS(SELECT 1 FROM catalog_candidates c WHERE c.scope_id=s.scope_id AND c.parent_id=s.directory_id AND c.file_id=s.file_id)) LIMIT 1`)
+        .get(cursor.scopeId, cursor.directoryId, cursor.accountId, cursor.directoryId)
+      if (stagedCount !== count || unmatched) throw new Error('Staged directory is incomplete or inconsistent')
+      const oldEntry = this.db.prepare('SELECT path FROM catalog_entries WHERE account_id=? AND file_id=?')
+      const oldRoot = this.db.prepare('SELECT root_path path FROM catalog_scopes WHERE account_id=? AND root_id=?')
+      const directories = this.db.prepare('SELECT account_id accountId,file_id fileId,path FROM catalog_staged_entries WHERE scope_id=? AND directory_id=? AND is_dir=1 ORDER BY file_id')
+        .all(cursor.scopeId, cursor.directoryId) as { accountId: string; fileId: string; path: string }[]
+      for (const file of directories) {
+        const old = (oldEntry.get(file.accountId, file.fileId) ?? oldRoot.get(file.accountId, file.fileId)) as { path: string } | undefined
+        if (old && old.path !== file.path) this.relocateSubtree(file.accountId, file.fileId, old.path, file.path)
+      }
+      // Avoid rewriting indexed metadata only when every staged entry already matches.
+      // Small directories use the regular upsert without an extra comparison query.
+      const unchanged = stagedCount >= 500 && !this.db.prepare(`SELECT 1 FROM catalog_staged_entries s
+        LEFT JOIN catalog_entries e ON e.account_id=s.account_id AND e.file_id=s.file_id
+        WHERE s.scope_id=? AND s.directory_id=? AND (e.file_id IS NULL OR e.parent_id IS NOT s.parent_id OR e.name IS NOT s.name
+          OR e.search_name IS NOT s.search_name OR e.path IS NOT s.path OR e.search_path IS NOT s.search_path OR e.is_dir IS NOT s.is_dir
+          OR e.size IS NOT s.size OR e.created_at IS NOT s.created_at OR e.updated_at IS NOT s.updated_at OR e.file_type IS NOT s.file_type) LIMIT 1`)
+        .get(cursor.scopeId, cursor.directoryId)
+      if (unchanged) {
+        // Refresh the scan timestamp even for unchanged files: other features use it to invalidate evidence.
+        this.db.prepare(`UPDATE catalog_entries AS e SET indexed_at=s.indexed_at FROM catalog_staged_entries AS s
+          WHERE s.scope_id=? AND s.directory_id=? AND e.account_id=s.account_id AND e.file_id=s.file_id AND e.indexed_at IS NOT s.indexed_at`)
+          .run(cursor.scopeId, cursor.directoryId)
+      } else {
+        // Preserve the adapter's staged insertion order instead of sorting by file ID.
+        this.db.prepare(`INSERT INTO catalog_entries(account_id,file_id,parent_id,name,search_name,path,search_path,is_dir,size,created_at,updated_at,indexed_at,file_type)
+          SELECT account_id,file_id,parent_id,name,search_name,path,search_path,is_dir,size,created_at,updated_at,indexed_at,file_type
+          FROM catalog_staged_entries WHERE scope_id=? AND directory_id=? ORDER BY rowid
+          ON CONFLICT(account_id,file_id) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,
+          search_name=excluded.search_name,path=excluded.path,search_path=excluded.search_path,is_dir=excluded.is_dir,size=excluded.size,
+          created_at=excluded.created_at,updated_at=excluded.updated_at,indexed_at=excluded.indexed_at,file_type=excluded.file_type`)
+          .run(cursor.scopeId, cursor.directoryId)
+      }
+      // Keep unchanged edges in place when rescanning. New directories can insert the whole set directly.
+      const hasEdges = this.db.prepare('SELECT 1 FROM catalog_edges WHERE scope_id=? AND parent_id=? LIMIT 1')
+        .get(cursor.scopeId, cursor.directoryId)
+      if (hasEdges) {
+        this.db.prepare(`DELETE FROM catalog_edges AS e WHERE e.scope_id=? AND e.parent_id=?
+          AND NOT EXISTS(SELECT 1 FROM catalog_candidates c WHERE c.scope_id=e.scope_id AND c.parent_id=e.parent_id AND c.file_id=e.file_id)`)
+          .run(cursor.scopeId, cursor.directoryId)
+      }
+      this.db.prepare(`INSERT INTO catalog_edges(scope_id,parent_id,file_id)
+        SELECT c.scope_id,c.parent_id,c.file_id FROM catalog_candidates c WHERE c.scope_id=? AND c.parent_id=?
+        ${hasEdges ? 'AND NOT EXISTS(SELECT 1 FROM catalog_edges e WHERE e.scope_id=c.scope_id AND e.parent_id=c.parent_id AND e.file_id=c.file_id)' : ''}`)
+        .run(cursor.scopeId, cursor.directoryId)
       this.db.prepare(`INSERT OR IGNORE INTO catalog_members(scope_id,account_id,file_id)
         SELECT scope_id,?,file_id FROM catalog_candidates WHERE scope_id=? AND parent_id=?`).run(cursor.accountId, cursor.scopeId, cursor.directoryId)
       this.db.prepare(`INSERT OR IGNORE INTO catalog_queue(scope_id,directory_id,path)
         SELECT ?,e.file_id,e.path FROM catalog_candidates c JOIN catalog_entries e ON e.account_id=? AND e.file_id=c.file_id
         WHERE c.scope_id=? AND c.parent_id=? AND e.is_dir=1`).run(cursor.scopeId, cursor.accountId, cursor.scopeId, cursor.directoryId)
       this.db.prepare('DELETE FROM catalog_candidates WHERE scope_id=? AND parent_id=?').run(cursor.scopeId, cursor.directoryId)
+      this.db.prepare('DELETE FROM catalog_staged_entries WHERE scope_id=? AND directory_id=?').run(cursor.scopeId, cursor.directoryId)
       this.db.prepare("UPDATE catalog_queue SET state='done',error=NULL WHERE scope_id=? AND directory_id=?").run(cursor.scopeId, cursor.directoryId)
       this.db.prepare('UPDATE catalog_scopes SET updated_at=? WHERE id=?').run(this.now(), cursor.scopeId)
     })()
@@ -213,6 +270,7 @@ export class CatalogStore {
   failDirectory(cursor: CatalogCursor, error: string): void {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM catalog_candidates WHERE scope_id=? AND parent_id=?').run(cursor.scopeId, cursor.directoryId)
+      this.db.prepare('DELETE FROM catalog_staged_entries WHERE scope_id=? AND directory_id=?').run(cursor.scopeId, cursor.directoryId)
       this.db.prepare("UPDATE catalog_queue SET state='failed',error=? WHERE scope_id=? AND directory_id=?").run(error, cursor.scopeId, cursor.directoryId)
       this.db.prepare('UPDATE catalog_scopes SET updated_at=? WHERE id=?').run(this.now(), cursor.scopeId)
     })()
@@ -249,18 +307,29 @@ export class CatalogStore {
       AND NOT EXISTS(SELECT 1 FROM catalog_scopes s WHERE s.account_id=e.account_id AND s.root_id=e.file_id)
       AND NOT EXISTS(SELECT 1 FROM catalog_candidates c JOIN catalog_scopes s ON s.id=c.scope_id WHERE s.account_id=e.account_id AND c.file_id=e.file_id)`).run()
   }
-  private toEntry(row: EntryRow): CatalogEntry {
-    return {
+  private toEntries(rows: EntryRow[]): CatalogEntry[] {
+    if (!rows.length) return []
+    const entries: CatalogEntry[] = rows.map(row => ({
       accountId: row.account_id, fileId: row.file_id, parentId: row.parent_id, name: row.name, path: row.path, isDir: !!row.is_dir,
       size: row.size, createdAt: row.created_at, updatedAt: row.updated_at, indexedAt: row.indexed_at, fileType: row.file_type,
       favorite: !!row.favorite, platform: row.platform, accountNickname: row.nickname, accountStatus: row.status,
-      tags: (this.db.prepare('SELECT tag FROM catalog_tags WHERE account_id=? AND file_id=? ORDER BY tag').all(row.account_id, row.file_id) as { tag: string }[]).map(item => item.tag),
-      collectionIds: (this.db.prepare('SELECT collection_id FROM catalog_collection_members WHERE account_id=? AND file_id=? ORDER BY collection_id').all(row.account_id, row.file_id) as { collection_id: string }[]).map(item => item.collection_id),
-    }
+      tags: [], collectionIds: [],
+    }))
+    const refs = `WITH page_refs(entry_index,account_id,file_id) AS (VALUES ${rows.map((_, index) => `(${index},?,?)`).join(',')})`
+    const params = rows.flatMap(row => [row.account_id, row.file_id])
+    const tags = this.db.prepare(`${refs}
+      SELECT r.entry_index,t.tag FROM page_refs r JOIN catalog_tags t USING(account_id,file_id) ORDER BY t.tag`)
+      .all(...params) as { entry_index: number; tag: string }[]
+    const collections = this.db.prepare(`${refs}
+      SELECT r.entry_index,c.collection_id FROM page_refs r JOIN catalog_collection_members c USING(account_id,file_id) ORDER BY c.collection_id`)
+      .all(...params) as { entry_index: number; collection_id: string }[]
+    for (const { entry_index, tag } of tags) entries[entry_index].tags.push(tag)
+    for (const { entry_index, collection_id } of collections) entries[entry_index].collectionIds.push(collection_id)
+    return entries
   }
   getEntry(ref: CatalogRef): CatalogEntry | undefined {
     const row = this.db.prepare(`${ENTRY_SELECT} WHERE e.account_id=? AND e.file_id=? AND ${IS_VISIBLE}`).get(ref.accountId, ref.fileId) as EntryRow | undefined
-    return row ? this.toEntry(row) : undefined
+    return row ? this.toEntries([row])[0] : undefined
   }
   search(query: CatalogQuery): CatalogSearchPage {
     const where: string[] = [IS_VISIBLE], values: (string | number)[] = []
@@ -288,7 +357,7 @@ export class CatalogStore {
     const page = query.page ?? 1, pageSize = query.pageSize ?? 50
     const rows = this.db.prepare(`${ENTRY_SELECT} WHERE ${clause} ORDER BY e.${column} ${query.sortOrder === 'desc' ? 'DESC' : 'ASC'},e.account_id,e.file_id LIMIT ? OFFSET ?`)
       .all(...values, pageSize, (page - 1) * pageSize) as EntryRow[]
-    return { entries: rows.map(row => this.toEntry(row)), total, page, pageSize }
+    return { entries: this.toEntries(rows), total, page, pageSize }
   }
   listTags(): string[] { return (this.db.prepare('SELECT DISTINCT tag FROM catalog_tags ORDER BY tag').all() as { tag: string }[]).map(row => row.tag) }
   setTags(ref: CatalogRef, tags: string[]): void {

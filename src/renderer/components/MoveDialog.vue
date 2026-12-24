@@ -203,7 +203,7 @@ watch(() => props.modelValue, (open) => {
 }
 
 .info {
-  color: #606266;
+  color: var(--pl-text-secondary);
   font-size: 14px;
 }
 
@@ -235,7 +235,7 @@ watch(() => props.modelValue, (open) => {
   border-radius: 4px;
   white-space: nowrap;
 }
-.crumb:hover { background: var(--pl-border); color: #3b82f6; }
+.crumb:hover { background: var(--pl-border); color: var(--pl-primary); }
 .crumb.active { color: var(--pl-text); font-weight: 600; cursor: default; }
 .crumb.active:hover { background: transparent; }
 .crumb-sep { color: var(--pl-border); flex-shrink: 0; }
@@ -327,7 +327,7 @@ watch(() => props.modelValue, (open) => {
 .folder-item:hover .folder-arrow { color: var(--pl-primary); transform: translateX(2px); }
 .folder-empty { min-height: 220px; justify-content: center; color: var(--pl-border-strong); }
 .folder-empty span { color: var(--pl-text-muted); }
-.target-info { display: flex; align-items: center; gap: 6px; margin: 0; padding: 9px 11px; color: var(--pl-text-secondary); background: var(--pl-success-soft); border: 1px solid #ccebe2; border-radius: 10px; }
+.target-info { display: flex; align-items: center; gap: 6px; margin: 0; padding: 9px 11px; color: var(--pl-text-secondary); background: var(--pl-success-soft); border: 1px solid var(--pl-success-border); border-radius: 10px; }
 .target-info svg { color: var(--pl-success); }
 .target-info strong { color: #117b69; }
 </style>

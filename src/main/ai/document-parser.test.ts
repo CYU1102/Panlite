@@ -16,7 +16,7 @@ vi.mock('./ai-provider', () => ({
   getAiProviderConfig: vi.fn(), extractTextFromVisualFile: vi.fn(), transcribeMediaFile: vi.fn(),
 }))
 
-const archiver = require('archiver')
+const { ZipArchive } = require('archiver')
 
 const tempDirs: string[] = []
 
@@ -50,7 +50,7 @@ async function officeFixture(extension: string, entries: Record<string, string |
   const filePath = join(directory, `fixture.${extension}`)
   await new Promise<void>((resolve, reject) => {
     const output = createWriteStream(filePath)
-    const archive = archiver('zip')
+    const archive = new ZipArchive()
     output.on('close', resolve)
     output.on('error', reject)
     archive.on('error', reject)

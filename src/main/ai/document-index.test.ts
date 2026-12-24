@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildCitationQuote, buildDocumentChunks, cosineSimilarity, queryTerms, rankDocumentChunks, rankDocumentChunksHybrid, stripChunkOverlap, type AiStoredChunk } from './document-index'
+import { buildCitationQuote, buildDocumentChunks, cosineSimilarity, queryTerms, rankDocumentChunks, rankDocumentChunksHybrid, rankDocumentChunkSource, stripChunkOverlap, type AiStoredChunk } from './document-index'
 
 // Fixed, answer-bearing bilingual examples. Distractors deliberately precede evidence.
 const retrievalCorpus: AiStoredChunk[] = [
@@ -63,6 +63,18 @@ describe('fixed bilingual answer retrieval benchmark', () => {
     const dated = [{ ...retrievalCorpus[0], content: '合同于2025-04-01到期。' }]
     expect(rankDocumentChunks(dated, '2025年的合同')).toHaveLength(1)
   })
+  it('does not treat output length or bullet-count constraints as required source numbers', () => {
+    expect(rankDocumentChunks(retrievalCorpus, '请问退款期限是什么？请精简到 50 字以内。')[0]?.id).toBe('deadline-answer')
+    expect(rankDocumentChunks(retrievalCorpus, '请用 3 句话总结订单 A-12 的内容')[0]?.id).toBe('id-answer')
+    expect(rankDocumentChunks(retrievalCorpus, '总结成 3 条要点说明退款期限')[0]?.id).toBe('deadline-answer')
+    expect(rankDocumentChunks(retrievalCorpus, 'What is the refund deadline? Answer within 20 words.')[0]?.id).toBe('refund-answer')
+    // 不存在的事实编号仍必须严格拦截
+    expect(rankDocumentChunks(retrievalCorpus, '请用 3 句话说明订单 A-999 的金额')).toEqual([])
+  })
+  it('retrieves evidence across multiple documents for compound multi-question queries without cross-filtering anchors', () => {
+    const hits = rankDocumentChunks(retrievalCorpus, '订单 A-12 的金额是多少？另外售后条款的退款期限是多久？', 4)
+    expect(hits.map(chunk => chunk.id)).toEqual(expect.arrayContaining(['id-answer', 'deadline-answer']))
+  })
   it('places citation excerpts around exact source evidence while preserving spreadsheet columns and newlines', () => {
     const prefix = '一般说明，不涉及具体订单。'.repeat(50)
     const content = `${prefix}\n\tA-12\t\t12.50\t\n\t收款人\t林青\t\n${'其他内容。'.repeat(60)}`
@@ -74,6 +86,24 @@ describe('fixed bilingual answer retrieval benchmark', () => {
 })
 
 describe('AI local document index', () => {
+  it.each(retrievalCases)('preserves full-scope streamed retrieval accuracy for "$query"', ({ query, expected }) => {
+    expect(rankDocumentChunkSource(() => retrievalCorpus, query, null, 3)[0]?.id).toBe(expected)
+  })
+  it('streams all candidates and samples summaries across the whole source', () => {
+    function* source(): Generator<AiStoredChunk> {
+      for (let index = 0; index < 20_001; index++) yield { id: String(index), documentId: 'large', documentName: '大文档', chunkIndex: index,
+        content: index === 20_000 ? 'Unique evidence at final paragraph' : 'Unrelated background' }
+    }
+    expect(rankDocumentChunkSource(source, 'Unique evidence', null, 1)[0]?.chunkIndex).toBe(20_000)
+    expect(rankDocumentChunkSource(source, '总结全文', null, 3).map(chunk => chunk.chunkIndex)).toEqual([0, 10_000, 20_000])
+  })
+  it('keeps global hybrid ranking, tie order and exact identifier safeguards when streaming', () => {
+    const corpus = Array.from({ length: 120 }, (_, index) => ({ ...retrievalCorpus[index % retrievalCorpus.length], id: `chunk${index}`,
+      embedding: index % 3 ? [0, 1] : [1, 0] }))
+    for (const query of ['退款期限', '订单 A-12 金额是多少？', 'refund deadline', '完全无关键词']) {
+      expect(rankDocumentChunkSource(() => corpus, query, [1, 0], 8)).toEqual(rankDocumentChunksHybrid(corpus, query, [1, 0], 8))
+    }
+  })
   it('keeps page metadata while splitting long content', () => {
     const chunks = buildDocumentChunks([{ pageNumber: 3, section: '第 3 页', content: '段落内容。'.repeat(500) }])
     expect(chunks.length).toBeGreaterThan(1)

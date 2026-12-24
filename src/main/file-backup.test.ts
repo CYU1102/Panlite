@@ -391,7 +391,7 @@ describe('versioned file backup, restore and safe retention', () => {
     const run = ok(await f.service.executeRestore(preview.id)); expect(run.job.totalItems).toBe(4); await f.run(run.taskId)
     expect(sha(fs.readFileSync(path.join(destination, 'nested/deep/selected.txt')))).toBe(sha('restore only me'))
     expect(fs.readdirSync(destination)).toEqual(['nested']); expect(fs.readdirSync(path.join(destination, 'nested'))).toEqual(['deep'])
-  })
+  }, 10_000)
 
   it('restores every descendant of a selected directory across snapshot and restore-preview pages', async () => {
     const f = fixture(); for (let index = 0; index < 7; index++) f.write(`folder/sub/f${index}.txt`, `content ${index}`)

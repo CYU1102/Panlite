@@ -26,7 +26,7 @@ import {
   initDatabase,
   insertTask,
   recoverInterruptedTasks,
-  transitionTaskStatusIfCurrent,
+  applyTaskTransition,
   updateTaskPayloadIfOwned,
   updateTaskProgressIfOwned,
 } from './db'
@@ -62,40 +62,40 @@ describe('task execution token ownership', () => {
       finished_at: null,
     })
 
-    expect(transitionTaskStatusIfCurrent(taskId, 'pending', 'running', {
+    expect(applyTaskTransition(taskId, 'start', {
       expectedExecutionToken: null,
       executionToken: 'A',
-    })).toBe(true)
+    })).toMatchObject({ ok: true, changed: true, to: 'running' })
     expect(updateTaskProgressIfOwned(taskId, 'A', 35)).toBe(true)
     expect(updateTaskPayloadIfOwned(taskId, 'A', { results: [{ key: 'a', status: 'success' }] })).toBe(true)
 
-    expect(transitionTaskStatusIfCurrent(taskId, 'running', 'paused', {
+    expect(applyTaskTransition(taskId, 'pause', {
       expectedExecutionToken: 'A',
       executionToken: null,
-    })).toBe(true)
-    expect(transitionTaskStatusIfCurrent(taskId, 'paused', 'pending', {
+    })).toMatchObject({ ok: true, changed: true, to: 'paused' })
+    expect(applyTaskTransition(taskId, 'resume', {
       expectedExecutionToken: null,
       executionToken: null,
-    })).toBe(true)
-    expect(transitionTaskStatusIfCurrent(taskId, 'pending', 'running', {
+    })).toMatchObject({ ok: true, changed: true, to: 'pending' })
+    expect(applyTaskTransition(taskId, 'start', {
       expectedExecutionToken: null,
       executionToken: 'B',
-    })).toBe(true)
+    })).toMatchObject({ ok: true, changed: true, to: 'running' })
 
     expect(updateTaskProgressIfOwned(taskId, 'A', 99)).toBe(false)
     expect(updateTaskPayloadIfOwned(taskId, 'A', { results: [{ key: 'stale', status: 'success' }] })).toBe(false)
-    expect(transitionTaskStatusIfCurrent(taskId, 'running', 'success', {
+    expect(applyTaskTransition(taskId, 'success', {
       expectedExecutionToken: 'A',
       executionToken: 'A',
       progress: 100,
-    })).toBe(false)
+    })).toMatchObject({ ok: false, changed: false })
 
     expect(updateTaskProgressIfOwned(taskId, 'B', 65)).toBe(true)
-    expect(transitionTaskStatusIfCurrent(taskId, 'running', 'success', {
+    expect(applyTaskTransition(taskId, 'success', {
       expectedExecutionToken: 'B',
       executionToken: 'B',
       progress: 100,
-    })).toBe(true)
+    })).toMatchObject({ ok: true, changed: true, to: 'success' })
 
     const finalTask = getTaskById(taskId)
     expect(finalTask?.status).toBe('success')
@@ -123,19 +123,19 @@ describe('task execution token ownership', () => {
       finished_at: null,
     })
 
-    expect(transitionTaskStatusIfCurrent(taskId, 'pending', 'running', {
+    expect(applyTaskTransition(taskId, 'start', {
       expectedExecutionToken: null,
       executionToken: 'new-token',
-    })).toBe(true)
-    expect(transitionTaskStatusIfCurrent(taskId, 'running', 'paused', {
+    })).toMatchObject({ ok: true, changed: true, to: 'running' })
+    expect(applyTaskTransition(taskId, 'pause', {
       expectedExecutionToken: null,
       executionToken: null,
-    })).toBe(false)
+    })).toMatchObject({ ok: false, changed: false })
     expect(getTaskById(taskId)?.execution_token).toBe('new-token')
-    expect(transitionTaskStatusIfCurrent(taskId, 'running', 'paused', {
+    expect(applyTaskTransition(taskId, 'pause', {
       expectedExecutionToken: 'new-token',
       executionToken: null,
-    })).toBe(true)
+    })).toMatchObject({ ok: true, changed: true, to: 'paused' })
   })
 
   it('enforces the automatic retry ceiling inside the ownership CAS', () => {
@@ -157,22 +157,29 @@ describe('task execution token ownership', () => {
       finished_at: null,
     })
 
-    expect(transitionTaskStatusIfCurrent(taskId, 'running', 'pending', {
+    expect(applyTaskTransition(taskId, 'retry', {
       expectedExecutionToken: 'retry-owner',
       executionToken: null,
       incrementRetry: true,
       maxRetryCount: 3,
-    })).toBe(true)
+    })).toMatchObject({ ok: true, changed: true, to: 'pending' })
     expect(getTaskById(taskId)).toMatchObject({ status: 'pending', retry_count: 3, execution_token: null })
 
-    // A duplicate/stale failure handler cannot increment beyond the ceiling.
-    expect(transitionTaskStatusIfCurrent(taskId, 'pending', 'pending', {
+    // A repeated retry cannot update the pending row or increment its counter.
+    expect(applyTaskTransition(taskId, 'retry', {
       expectedExecutionToken: null,
       executionToken: null,
       incrementRetry: true,
       maxRetryCount: 3,
-    })).toBe(false)
+    })).toMatchObject({ ok: true, changed: false, idempotent: true })
     expect(getTaskById(taskId)?.retry_count).toBe(3)
+
+    expect(applyTaskTransition(taskId, 'start', { executionToken: 'last-attempt' })).toMatchObject({ ok: true, changed: true })
+    expect(applyTaskTransition(taskId, 'retry', {
+      executionToken: null, incrementRetry: true, maxRetryCount: 3,
+    }, 'last-attempt')).toMatchObject({ ok: false, changed: false, to: 'running' })
+    expect(getTaskById(taskId)).toMatchObject({ status: 'running', retry_count: 3, execution_token: 'last-attempt' })
+    expect(applyTaskTransition(taskId, 'pause', { executionToken: null }, 'last-attempt')).toMatchObject({ ok: true, changed: true })
   })
 
   it('recovers running attempts and preserves an explicit paused choice', () => {

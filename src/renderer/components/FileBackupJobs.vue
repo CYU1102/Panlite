@@ -13,32 +13,43 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { FileBackupJob, FileBackupJobItem } from '@shared/file-backup'
 import { fileBackupsApi } from '../api/file-backups'
+import { useCatalogPage } from '../composables/useCatalogPage'
 import BackupPager from './BackupPager.vue'
-const props = defineProps<{ jobs: FileBackupJob[]; loading: boolean; error: string; requestedJobId?: string; refreshKey: number }>()
+const props = withDefaults(defineProps<{ jobs: FileBackupJob[]; loading: boolean; error: string; requestedJobId?: string; refreshKey: number; active?: boolean }>(), { active: true })
 const emit = defineEmits<{ refresh: []; updated: [job: FileBackupJob] }>()
-const router = useRouter(), selectedId = ref(''), current = ref<FileBackupJob | null>(null), items = ref<FileBackupJobItem[]>([])
-const page = ref(1), total = ref(0), reportLoading = ref(false), reportError = ref('')
+const router = useRouter(), selectedId = ref('')
+const report = useCatalogPage<{ job: FileBackupJob; observedJob: FileBackupJob | undefined; items: FileBackupJobItem[] }>(50)
+const { page, total, loading: reportLoading, error: reportError } = report
+const listedJob = computed(() => props.jobs.find(job => job.id === selectedId.value))
+const current = computed(() => {
+  const result = report.data.value
+  return result && result.observedJob === listedJob.value ? result.job : listedJob.value
+})
+const items = computed(() => report.data.value?.items ?? [])
 const KIND = { backup: '备份', restore: '恢复', prune: '清理' }, STATUS = { queued: '等待执行', running: '执行中', completed: '已完成', failed: '失败', uncertain: '结果待核对' }, ITEM_STATUS = { success: '成功', failed: '失败', uncertain: '结果待核对' }
-let alive = true, requestVersion = 0
 function formatDate(value: number) { return new Date(value).toLocaleString('zh-CN') }
 function statusLabel(job: FileBackupJob) { return job.taskStatus === 'paused' ? '已暂停' : job.taskStatus === 'cancelled' ? '已取消' : STATUS[job.status] }
-function selectJob(id: string) { requestVersion++; selectedId.value = id; current.value = props.jobs.find(job => job.id === id) || null; items.value = []; total.value = 0; page.value = 1; void loadReport(1) }
-async function loadReport(targetPage = page.value) {
-  if (!selectedId.value) return
-  const version = ++requestVersion, id = selectedId.value; reportLoading.value = true; reportError.value = ''
-  const observedJob = props.jobs.find(job => job.id === id)
-  try { const result = await fileBackupsApi.getJob({ jobId: id, page: targetPage, pageSize: 50 }); if (!alive || version !== requestVersion) return; if (!result.success) throw new Error(result.error); total.value = result.total; const last = Math.max(1, Math.ceil(result.total / 50)); if (targetPage > last) { await loadReport(last); return }; items.value = result.items; page.value = result.page; if (props.jobs.find(job => job.id === id) === observedJob) { current.value = result.job; emit('updated', result.job) } }
-  catch (cause) { if (alive && version === requestVersion) { items.value = []; reportError.value = cause instanceof Error ? cause.message : String(cause) } }
-  finally { if (alive && version === requestVersion) reportLoading.value = false }
+function selectJob(id: string) { selectedId.value = id }
+function loadReport(targetPage = page.value) {
+  const jobId = selectedId.value
+  if (!props.active || !jobId) return
+  const observedJob = listedJob.value
+  return report.load(targetPage, async (page, pageSize) => {
+    const result = await fileBackupsApi.getJob({ jobId, page, pageSize })
+    if (!result.success) throw new Error(result.error)
+    return { data: { job: result.job, observedJob, items: result.items }, total: result.total, page: result.page }
+  })
 }
 function openTask(id: string) { void router.push({ path: '/tasks', query: { taskId: id, from: 'file-backups' } }) }
-watch(() => props.jobs, jobs => { if (!selectedId.value || !jobs.some(job => job.id === selectedId.value)) { if (jobs.length) selectJob(jobs[0].id); else { requestVersion++; selectedId.value = ''; current.value = null; items.value = []; reportLoading.value = false } } }, { immediate: true })
-watch(() => props.jobs.find(job => job.id === selectedId.value), job => { if (job) current.value = job })
+watch(() => props.jobs, jobs => { if (!jobs.some(job => job.id === selectedId.value)) selectJob(jobs.find(job => job.id === props.requestedJobId)?.id ?? jobs[0]?.id ?? '') }, { immediate: true })
 watch(() => props.requestedJobId, id => { if (id && id !== selectedId.value) selectJob(id) }, { immediate: true })
-watch(() => props.refreshKey, () => { if (!reportLoading.value) void loadReport() })
-onBeforeUnmount(() => { alive = false; requestVersion++ })
+watch(report.data, result => { if (result && result.observedJob === listedJob.value) emit('updated', result.job) })
+watch([selectedId, () => props.active, () => props.refreshKey], ([id, active], [previousId]) => {
+  if (id !== previousId) report.reset()
+  if (active && !reportLoading.value) void loadReport()
+}, { immediate: true })
 </script>

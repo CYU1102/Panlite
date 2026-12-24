@@ -1,10 +1,14 @@
-import { app, ipcMain as electronIpcMain } from 'electron'
-import { wrapTrustedIpcHandler } from './ipc-security'
+import { app, BrowserWindow, ipcMain as electronIpcMain } from 'electron'
+import { isTrustedRendererUrl, wrapTrustedIpcHandler } from './ipc-security'
+import { IPC_CHANNELS } from '../shared/constants'
+import { setTaskListUpdateSender } from './task-list-events'
 import { registerEmbeddedBrowserHandlers } from './embedded-browser'
 import type { IpcRegistrar } from './ipc/types'
 import { registerSubscriptionIpcHandlers } from './ipc/subscriptions'
 import { registerSecurityIpcHandlers, cleanupSecurityIpc } from './ipc/security'
 import { registerAccountsIpcHandlers } from './ipc/accounts'
+import { registerInlineLoginIpcHandlers } from './ipc/inline-login'
+import { inlineLoginManager } from './inline-login'
 import { registerFilesIpcHandlers, cleanupFileIpc, getFilePreviewService } from './ipc/files'
 import { registerTasksIpcHandlers } from './ipc/tasks'
 import { registerTransfersIpcHandlers } from './ipc/transfers'
@@ -36,6 +40,8 @@ const ipcMain: IpcRegistrar = {
 }
 
 export function cleanupIpcResources(): void {
+  setTaskListUpdateSender()
+  void inlineLoginManager.dispose()
   disposeAutomationRules()
   disposeFileBackups()
   disposeStorageAnalysis()
@@ -48,11 +54,22 @@ export function cleanupIpcResources(): void {
 }
 
 export function registerIpcHandlers(): void {
+  setTaskListUpdateSender(update => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      try {
+        const contents = window.webContents
+        if (!window.isDestroyed() && !contents.isDestroyed() && isTrustedRendererUrl(contents.getURL())) {
+          contents.send(IPC_CHANNELS.TASK_UPDATED, update)
+        }
+      } catch { /* A closing window must not interrupt task updates. */ }
+    }
+  })
   registerEmbeddedBrowserHandlers()
   registerSettingsIpcHandlers(ipcMain)
   registerAppUpdateIpcHandlers(ipcMain)
   registerSecurityIpcHandlers(ipcMain)
   registerAccountsIpcHandlers(ipcMain)
+  registerInlineLoginIpcHandlers(ipcMain)
   registerFilesIpcHandlers(ipcMain)
   registerTasksIpcHandlers(ipcMain)
   registerTransfersIpcHandlers(ipcMain)

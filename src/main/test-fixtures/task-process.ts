@@ -1,6 +1,6 @@
 /** Child-process harness: real SQLite/runtime code, no Electron or network. */
 import fs from 'node:fs'
-import { getDb, getTaskById, initDatabase, insertTask, recoverInterruptedTasks, transitionTaskStatusIfCurrent, updateTaskPayloadIfOwned, updateTaskProgressIfOwned, deleteTaskById, setSetting, getSetting } from '../db'
+import { applyTaskTransition, getDb, getTaskById, initDatabase, insertTask, recoverInterruptedTasks, updateTaskPayloadIfOwned, updateTaskProgressIfOwned, deleteTaskById, setSetting, getSetting } from '../db'
 import { dispatchTaskMutation, runTaskOperation } from '../task-operations'
 
 interface Request {
@@ -27,6 +27,10 @@ process.on('message', (request: Request) => {
   )
 })
 
+function wasApplied(result: ReturnType<typeof applyTaskTransition>): boolean {
+  return result?.ok === true && result.changed
+}
+
 async function handle(request: Request): Promise<unknown> {
   const { id, token = 'A' } = request
   switch (request.action) {
@@ -37,19 +41,19 @@ async function handle(request: Request): Promise<unknown> {
         created_at: Date.now(), updated_at: Date.now(), finished_at: null })
       return true
     case 'claim':
-      return transitionTaskStatusIfCurrent(id, 'pending', 'running', { expectedExecutionToken: null, executionToken: token })
+      return wasApplied(applyTaskTransition(id, 'start', { expectedExecutionToken: null, executionToken: token }))
     case 'read': return getTaskById(id)
     case 'recover': return recoverInterruptedTasks()
     case 'pause':
-      return transitionTaskStatusIfCurrent(id, 'running', 'paused', { expectedExecutionToken: token, executionToken: null })
+      return wasApplied(applyTaskTransition(id, 'pause', { executionToken: null }, token))
     case 'resume':
-      return transitionTaskStatusIfCurrent(id, 'paused', 'pending', { expectedExecutionToken: null, executionToken: null })
+      return wasApplied(applyTaskTransition(id, 'resume', { expectedExecutionToken: null, executionToken: null }))
     case 'retry':
-      return transitionTaskStatusIfCurrent(id, 'running', 'pending', { expectedExecutionToken: token, executionToken: null, incrementRetry: true, maxRetryCount: 3 })
+      return wasApplied(applyTaskTransition(id, 'retry', { executionToken: null, incrementRetry: true, maxRetryCount: 3 }, token))
     case 'progress': return updateTaskProgressIfOwned(id, token, 99)
     case 'payload': return updateTaskPayloadIfOwned(id, token, { owner: token })
     case 'complete':
-      return transitionTaskStatusIfCurrent(id, 'running', 'success', { expectedExecutionToken: token, executionToken: token, progress: 100 })
+      return wasApplied(applyTaskTransition(id, 'success', { executionToken: token, progress: 100 }, token))
     case 'delete': return deleteTaskById(id)
     case 'legacySchema':
       setSetting('upgrade-test', 'preserve-me')

@@ -4,7 +4,7 @@
 
  <!-- Page header -->
 
- <div class="page-header">
+ <div class="page-header pl-page-heading">
 
  <div class="header-info">
 
@@ -354,7 +354,7 @@
         size="small"
         @click="onVerifyLinks"
         :loading="verifying"
-        :disabled="validLinks.length === 0 || !selectedAccountId"
+        :disabled="submitting || !validLinks.length || !selectedAccountId"
       >
         <ShieldCheck :size="14" style="margin-right: 4px" />
         检测链接
@@ -393,29 +393,27 @@
 
         size="large"
 
-        style="margin-top: 14px"
-
         @click="onSubmit"
 
         :loading="submitting"
 
-        :disabled="validLinks.length === 0 || !selectedAccountId"
+        :disabled="verifying || !validLinks.length || !selectedAccountId"
 
       >
 
         <ArrowDownToLine :size="16" style="margin-right: 6px" />
         开始转存
       </el-button>
+    </div>
+
 
       <ShareSubscriptionsPanel
         :account-id="selectedAccountId"
         :platform="platform"
-        :links="validLinks.filter(link => link.valid).map(link => ({ url: link.url, password: link.password || undefined }))"
+        :links="transferLinks"
         :target-dir-id="currentFolder.id"
         :target-dir-path="'/' + navStack.slice(1).map(item => item.name).join('/')"
       />
-
-    </div>
 
   </div>
 
@@ -442,11 +440,12 @@ import {
 import { electronApi } from '../api/ipc'
 import ShareSubscriptionsPanel from '../components/ShareSubscriptionsPanel.vue'
 
+import { useBatchSubmission } from '../composables/useBatchSubmission'
+import { useDirectoryBrowser } from '../composables/useDirectoryBrowser'
 import { useAccountStore } from '../stores/account'
 
 import { detectShareLinks, formatShareLinkLine } from '@shared/share-link'
-
-import type { FileItem } from '@shared/types'
+import type { TransferLinkInput } from '@shared/types'
 
 
 
@@ -464,14 +463,14 @@ const selectedAccountId = ref('')
 
 const bulkText = ref('')
 
-const submitting = ref(false)
+const { submitting, submit } = useBatchSubmission('转存')
 
 const autoShare = ref(false)
 
 const verifyFirst = ref(false)
 
 const verifying = ref(false)
-const verifiedInvalidUrls = ref<string[]>([])
+const verifiedInvalidUrls = ref(new Set<string>())
 
 
 
@@ -501,20 +500,6 @@ const needsCookieHint = computed(() => {
 
 
 
-// Reset account when platform changes
-
-watch(platform, () => {
-
-  selectedAccountId.value = ''
-
-  folders.value = []
-
-  navStack.value = [{ id: '0', name: 'root' }]
-
-})
-
-
-
 // Auto-select first account
 
 watch(filteredAccounts, (accs) => {
@@ -534,6 +519,8 @@ watch(filteredAccounts, (accs) => {
 
 
 interface ParsedLink {
+
+  line: string
 
   url: string
 
@@ -593,8 +580,8 @@ function parseLink(line: string): ParsedLink | null {
   const trimmed = line.trim()
   if (!trimmed) return null
   const hit = detectShareLinks(trimmed)[0]
-  if (!hit) return { url: trimmed, password: null, platform: 'unknown', valid: false, isDuplicate: false }
-  return { ...hit, password: hit.password || null, valid: !verifiedInvalidUrls.value.includes(hit.url), isDuplicate: false }
+  if (!hit) return { line, url: trimmed, password: null, platform: 'unknown', valid: false, isDuplicate: false }
+  return { ...hit, line, password: hit.password || null, valid: !verifiedInvalidUrls.value.has(hit.url), isDuplicate: false }
 }
 
 const parsedLinks = computed<ParsedLink[]>(() => {
@@ -665,244 +652,93 @@ const invalidCount = computed(() =>
 
 
 
-// ---- Directory picker ----
-
-
-
-interface NavItem { id: string; name: string }
-
-
-
-const navStack = ref<NavItem[]>([{ id: '0', name: 'root' }])
-
-const folders = ref<FileItem[]>([])
-
-const loadingFolders = ref(false)
-
-const currentFolder = ref<NavItem>({ id: '0', name: 'root' })
+const {
+  navStack, currentFolder, entries: folders, loading: loadingFolders,
+  enterDirectory: onFolderClick, goToBreadcrumb: onBreadcrumbClick, goBack: onGoBack,
+} = useDirectoryBrowser(selectedAccountId, { selectEntries: files => files.filter(file => file.isDir) })
 
 const textareaRef = ref()
-watch(bulkText, () => { verifiedInvalidUrls.value = [] })
+watch([bulkText, selectedAccountId], () => { verifiedInvalidUrls.value = new Set() }, { flush: 'sync' })
 
+const transferLinks = computed(() => validLinks.value.map(({ url, password }) => ({ url, password: password || undefined })))
 
+interface TransferDraft {
+  accountId: string
+  text: string
+  links: TransferLinkInput[]
+}
 
-let loadFoldersVersion = 0
-async function loadFolders(parentId: string): Promise<void> {
-  const version = ++loadFoldersVersion
+function readTransferDraft(): TransferDraft | undefined {
   const accountId = selectedAccountId.value
-  if (!accountId) return
-  loadingFolders.value = true
-  folders.value = []
-  try {
-    const result = await electronApi.listFiles(accountId, parentId)
-    if (version !== loadFoldersVersion || accountId !== selectedAccountId.value) return
-    if (!result.success) throw new Error(result.error || '加载目录失败')
-    folders.value = result.files.filter((file: FileItem) => file.isDir)
-  } catch (error) {
-    if (version !== loadFoldersVersion || accountId !== selectedAccountId.value) return
-    folders.value = []
-    ElMessage.error('加载目录失败: ' + String(error))
-  } finally {
-    if (version === loadFoldersVersion) loadingFolders.value = false
-  }
+  const links = transferLinks.value
+  if (accountId && links.length) return { accountId, links, text: bulkText.value }
 }
 
-function onFolderClick(folder: FileItem) {
-
-  navStack.value.push({ id: folder.id, name: folder.name })
-
-  currentFolder.value = { id: folder.id, name: folder.name }
-
-  loadFolders(folder.id)
-
+function isCurrentDraft(draft: TransferDraft) {
+  return draft.accountId === selectedAccountId.value && draft.text === bulkText.value
 }
 
-
-
-function onBreadcrumbClick(index: number) {
-
-  if (index === navStack.value.length - 1) return
-
-  navStack.value.splice(index + 1)
-
-  currentFolder.value = navStack.value[navStack.value.length - 1]
-
-  loadFolders(currentFolder.value.id)
-
-}
-
-
-
-function onGoBack() {
-
-  if (navStack.value.length > 1) {
-
-    navStack.value.pop()
-
-    currentFolder.value = navStack.value[navStack.value.length - 1]
-
-    loadFolders(currentFolder.value.id)
-
-  }
-
-}
-
-
-
-// Load folders when account changes
-
-watch(selectedAccountId, (id) => {
-  verifiedInvalidUrls.value = []
-  loadFoldersVersion++
-  loadingFolders.value = false
-  navStack.value = [{ id: '0', name: 'root' }]
-  currentFolder.value = { id: '0', name: 'root' }
-
-  if (id) {
-
-    navStack.value = [{ id: '0', name: 'root' }]
-
-    currentFolder.value = { id: '0', name: 'root' }
-
-    loadFolders('0')
-
-  } else {
-
-    folders.value = []
-
-  }
-
-})
-
-
-
-// ---- Verify links ----
-
-async function verifyLinks(links: { url: string; password?: string }[]) {
-  const result = await electronApi.linkVerify(selectedAccountId.value, links)
+async function verifyLinks(draft: TransferDraft) {
+  const result = await electronApi.linkVerify(draft.accountId, draft.links)
   if (!result.success || !result.results) throw new Error(result.error || '检测失败')
 
-  const invalidUrls = result.results.filter((item) => !item.valid).map((item) => item.url)
-  verifiedInvalidUrls.value = [...new Set([...verifiedInvalidUrls.value, ...invalidUrls])]
-  const validUrls = new Set(result.results.filter((item) => item.valid).map((item) => item.url))
-  return links.filter((item) => validUrls.has(item.url))
+  const validUrls = new Set(result.results.filter(item => item.valid).map(item => item.url))
+  if (isCurrentDraft(draft)) {
+    for (const { url } of draft.links) if (!validUrls.has(url)) verifiedInvalidUrls.value.add(url)
+  }
+  return draft.links.filter(item => validUrls.has(item.url))
 }
 
 async function onVerifyLinks() {
-  if (!selectedAccountId.value || validLinks.value.length === 0) return
-  const links = validLinks.value.map((item) => ({
-    url: item.url,
-    password: item.password || undefined,
-  }))
-
+  const draft = readTransferDraft()
+  if (!draft || verifying.value || submitting.value) return
   verifying.value = true
   try {
-    const verified = await verifyLinks(links)
-    const invalidTotal = links.length - verified.length
-    if (invalidTotal === 0) {
-      ElMessage.success('全部 ' + verified.length + ' 个链接有效')
-    } else {
-      ElMessage.warning(verified.length + " 个有效，" + invalidTotal + " 个无效")
-    }
-  } catch (err) {
-    ElMessage.error('检测失败: ' + String(err))
+    const verified = await verifyLinks(draft)
+    if (!isCurrentDraft(draft)) return
+    const invalid = draft.links.length - verified.length
+    if (invalid) ElMessage.warning(`${verified.length} 个有效，${invalid} 个无效`)
+    else ElMessage.success(`全部 ${verified.length} 个链接有效`)
+  } catch (error) {
+    if (isCurrentDraft(draft)) ElMessage.error('检测失败: ' + String(error))
   } finally {
     verifying.value = false
   }
 }
 
-
-// ---- Submit ----
-
-
-
 async function onSubmit() {
-  if (submitting.value) return
+  const draft = readTransferDraft()
+  if (!draft || verifying.value) return
+  const folder = currentFolder.value
+  const options = autoShare.value ? { autoShare: true } : undefined
+  const verifyBeforeTransfer = verifyFirst.value
+  const [accepted] = await submit(async () => {
+    const links = verifyBeforeTransfer ? await verifyLinks(draft) : draft.links
+    if (links.length) return [links]
+    ElMessage.warning('检测后没有可转存的有效链接')
+    return []
+  }, links => electronApi.batchTransfer(
+    draft.accountId, links,
+    folder.id === '0' ? undefined : folder.id,
+    folder.id === '0' ? undefined : folder.name,
+    options,
+  ), ([links]) => {
+    const skipped = draft.links.length - links.length
+    return `（${links.length} 个链接${skipped ? `，跳过 ${skipped} 个无效链接` : ''}）`
+  })
 
-  if (!selectedAccountId.value) return
-
-  if (validLinks.value.length === 0) return
-
-
-
-  let links: { url: string; password?: string }[] = validLinks.value.map((l) => ({
-
-    url: l.url,
-
-    password: l.password || undefined,
-
-  }))
-
-
-
-  const accountId = selectedAccountId.value
-  const folder = { ...currentFolder.value }
-  const shareAfterTransfer = autoShare.value
-  submitting.value = true
-  try {
-    if (verifyFirst.value) {
-      const beforeVerify = links.length
-      links = await verifyLinks(links)
-      const skipped = beforeVerify - links.length
-      if (links.length === 0) {
-        ElMessage.warning('检测后没有可转存的有效链接')
-        return
-      }
-      if (skipped > 0) ElMessage.warning('已跳过 ' + skipped + ' 个无效链接')
-    }
-
-    const result = await electronApi.batchTransfer(
-      accountId,
-      links,
-      folder.id === '0' ? undefined : folder.id,
-      folder.id === '0' ? undefined : folder.name,
-      shareAfterTransfer ? { autoShare: true } : undefined,
-    )
-
-    if (result.success) {
-
-      ElMessage.success(`已创建转存任务（${links.length} 个链接），请在任务日志中查看进度`)
-
-      bulkText.value = ''
-
-    } else {
-
-      ElMessage.error(result.error || '创建转存任务失败')
-
-    }
-
-  } catch (err) {
-
-    ElMessage.error('创建转存任务失败: ' + String(err))
-
-  } finally {
-
-    submitting.value = false
-
+  if (accepted && isCurrentDraft(draft)) {
+    const urls = new Set(accepted.map(link => link.url))
+    const invalid = verifiedInvalidUrls.value
+    bulkText.value = parsedLinks.value.filter(link => !urls.has(link.url)).map(link => link.line).join('\n')
+    // Keep the verification marks for links still in the draft.
+    verifiedInvalidUrls.value = invalid
   }
-
 }
 
-
-
 onMounted(async () => {
-
   await accountStore.fetchAccounts()
-
-
   await applyClipboardPrefill()
-  if (selectedAccountId.value) await loadFolders('0')
-
-  const accs = accountStore.getAccountsByPlatform(platform.value)
-
-  if (accs.length > 0 && !selectedAccountId.value) {
-
-    selectedAccountId.value = accs[0].id
-
-    await loadFolders('0')
-
-  }
-
 })
 
 // 剪贴板监听转存入口：从 /batch-transfer?share=<原始文本> 预填链接
@@ -980,7 +816,9 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
 .batch-transfer {
 
-  height: 100%;
+  min-height: 100%;
+
+  padding-bottom: 20px;
 
   display: flex;
 
@@ -1032,9 +870,9 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
   border-radius: 10px;
 
-  background: #faf5ff;
+  background: var(--pl-platform-aliyun-soft);
 
-  color: #a855f7;
+  color: var(--pl-platform-aliyun);
 
   display: flex;
 
@@ -1074,13 +912,13 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
 .transfer-body {
 
-  flex: 1;
+  flex: 1 0 auto;
 
   display: flex;
 
   gap: 16px;
 
-  min-height: 0;
+  min-height: 360px;
 
 }
 
@@ -1186,7 +1024,7 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
   gap: 4px;
 
-  color: #22c55e;
+  color: var(--pl-success);
 
 }
 
@@ -1200,7 +1038,7 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
   gap: 4px;
 
-  color: #f59e0b;
+  color: var(--pl-warning);
 
 }
 
@@ -1214,7 +1052,7 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
   gap: 4px;
 
-  color: #ef4444;
+  color: var(--pl-danger);
 
 }
 
@@ -1268,9 +1106,9 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
 .preview-item.invalid {
 
-  background: #fef2f2;
+  background: var(--pl-danger-soft);
 
-  color: #ef4444;
+  color: var(--pl-danger);
 
 }
 
@@ -1280,7 +1118,7 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
   background: var(--pl-surface);
 
-  color: #92400e;
+  color: var(--pl-warning);
 
 }
 
@@ -1298,9 +1136,9 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
   font-weight: 600;
 
-  background: #eff6ff;
+  background: var(--pl-primary-soft);
 
-  color: #3b82f6;
+  color: var(--pl-primary);
 
   flex-shrink: 0;
 
@@ -1354,9 +1192,9 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
 .preview-tag.dup {
 
-  background: #fef3c7;
+  background: var(--pl-warning-soft);
 
-  color: #92400e;
+  color: var(--pl-warning);
 
 }
 
@@ -1364,9 +1202,9 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
 .preview-tag.invalid {
 
-  background: #fecaca;
+  background: var(--pl-danger-border);
 
-  color: #991b1b;
+  color: var(--pl-danger);
 
 }
 
@@ -1470,7 +1308,7 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 
 }
 
-.crumb:hover { background: var(--pl-border); color: #3b82f6; }
+.crumb:hover { background: var(--pl-border); color: var(--pl-primary); }
 
 .crumb.active { color: var(--pl-text); font-weight: 600; cursor: default; }
 
@@ -1649,7 +1487,7 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 .preview-list { background: var(--pl-surface-subtle); border: 1px solid var(--pl-border); border-radius: var(--pl-radius-control); }
 .preview-item { border: 1px solid var(--pl-border); }
 .preview-item.invalid { background: var(--pl-danger-soft); color: var(--pl-danger); }
-.preview-item.dup { background: var(--pl-warning-soft); color: #9a6700; }
+.preview-item.dup { background: var(--pl-warning-soft); color: var(--pl-warning); }
 .preview-platform { background: var(--pl-primary-soft); color: var(--pl-primary); }
 .stat-valid { color: var(--pl-success); }
 .stat-dup { color: var(--pl-warning); }
@@ -1659,7 +1497,7 @@ function platformLabel(value: 'quark' | 'baidu' | 'uc' | 'xunlei' | 'aliyun_web'
 .crumb:hover { background: var(--pl-primary-soft); color: var(--pl-primary); }
 .crumb.active { color: var(--pl-text); }
 .nav-btn { background: var(--pl-primary-soft); color: var(--pl-primary); border-radius: var(--pl-radius-sm); }
-.nav-btn:hover:not(:disabled) { background: #d8e7ff; color: var(--pl-primary-hover); }
+.nav-btn:hover:not(:disabled) { background: var(--pl-primary-border); color: var(--pl-primary-hover); }
 .folder-list { border-color: var(--pl-border); border-radius: var(--pl-radius-control); }
 .folder-item { border-bottom-color: var(--pl-surface-subtle); color: var(--pl-text); }
 .folder-item:hover { background: var(--pl-surface-subtle); }

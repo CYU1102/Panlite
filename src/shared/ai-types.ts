@@ -145,6 +145,8 @@ export interface AiAskInput {
   history?: AiChatHistoryItem[]
   conversationId?: string
   regenerate?: boolean
+  /** 未导入文档或未检索到文档片段时，允许直接以通用对话模式回答 */
+  allowDirectChat?: boolean
 }
 
 export interface AiCitation {

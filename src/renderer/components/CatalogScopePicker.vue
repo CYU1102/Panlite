@@ -3,23 +3,23 @@
     <label class="field">选择账号
       <select v-model="accountId" :aria-label="mode === 'transfer' ? '目录账号' : '扫描账号'" :disabled="saving">
         <option value="">请选择账号</option>
-        <option v-for="account in accounts" :key="account.id" :value="account.id">{{ account.nickname }} · {{ PLATFORM_LABELS[account.platform] }}</option>
+        <option v-for="account in accounts" :key="account.id" :value="account.id" :disabled="mode === 'transfer' && account.status !== 'active'">{{ account.nickname }} · {{ PLATFORM_LABELS[account.platform] }}</option>
       </select>
     </label>
-    <template v-if="accountId">
+    <template v-if="browseAccountId">
       <nav class="breadcrumbs" aria-label="目录层级">
         <template v-for="(item, index) in trail" :key="`${index}:${item.id}`">
           <span v-if="index" aria-hidden="true">/</span>
-          <button type="button" :disabled="saving" @click="goBack(index)">{{ item.name }}</button>
+          <button type="button" :disabled="saving" @click="goToBreadcrumb(index)">{{ item.name }}</button>
         </template>
       </nav>
       <div v-if="loading" class="picker-state" role="status">正在读取目录…</div>
-      <div v-else-if="error" class="picker-state error" role="alert">{{ error }} <button type="button" @click="loadDirectory()">重试</button></div>
+      <div v-else-if="error" class="picker-state error" role="alert">{{ error }} <button type="button" @click="refresh">重试</button></div>
       <template v-else>
-        <p v-if="cached" class="picker-note">当前显示缓存目录，{{ offlineReason || '远端连接不可用' }}。{{ mode === 'transfer' ? '预演时需要重新连接网盘。' : '启动扫描时会重新连接网盘。' }}</p>
-        <p v-if="hasMore" class="picker-note">网盘返回的目录结果不完整，{{ mode === 'transfer' ? '预演' : '扫描' }}可能失败。请稍后重试，或先进入一个已列出的子目录选择范围。</p>
+        <p v-if="listing?.cached" class="picker-note">当前显示缓存目录，{{ listing.offlineReason || '远端连接不可用' }}。{{ mode === 'transfer' ? '预演时需要重新连接网盘。' : '启动扫描时会重新连接网盘。' }}</p>
+        <p v-if="listing?.hasMore" class="picker-note">网盘返回的目录结果不完整，{{ mode === 'transfer' ? '预演' : '扫描' }}可能失败。请稍后重试，或先进入一个已列出的子目录选择范围。</p>
         <div class="directory-list">
-          <button v-for="folder in visibleFolders" :key="folder.id" type="button" class="folder" :disabled="saving" @click="enterFolder(folder)">
+          <button v-for="folder in visibleFolders" :key="folder.id" type="button" class="folder" :disabled="saving" @click="enterDirectory(folder)">
             <Folder :size="17" /><span>{{ folder.name }}</span><ChevronRight :size="15" />
           </button>
           <div v-if="!folders.length" class="picker-state">当前目录没有子文件夹，可以选择此目录。</div>
@@ -32,86 +32,52 @@
       </template>
     </template>
     <div class="picker-footer">
-      <span>所选范围：{{ accountId ? current.path : '尚未选择账号' }}</span>
+      <span>所选范围：{{ browseAccountId ? current.path : '尚未选择账号' }}</span>
       <button type="button" :disabled="saving" @click="$emit('cancel')">取消</button>
-      <button type="button" class="primary" :disabled="!accountId || loading || !!error || saving || !loaded" @click="confirm">{{ saving ? '正在保存…' : mode === 'transfer' ? '选择当前目录' : '添加当前目录' }}</button>
+      <button type="button" class="primary" :disabled="saving || !selection" @click="confirm">{{ saving ? '正在保存…' : mode === 'transfer' ? '选择当前目录' : '添加当前目录' }}</button>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ChevronRight, Folder } from 'lucide-vue-next'
-import type { DriveAccount, FileItem } from '@shared/types'
+import type { DriveAccount } from '@shared/types'
 import { PLATFORM_LABELS } from '@shared/constants'
 import { electronApi } from '../api/ipc'
+import { useDirectoryBrowser, type DirectorySelection } from '../composables/useDirectoryBrowser'
 
-withDefaults(defineProps<{ accounts: Omit<DriveAccount, 'credential'>[]; saving: boolean; mode?: 'catalog' | 'transfer' }>(), { mode: 'catalog' })
+const props = withDefaults(defineProps<{
+  accounts: Omit<DriveAccount, 'credential'>[]
+  saving: boolean
+  mode?: 'catalog' | 'transfer'
+  initialAccountId?: string
+}>(), { mode: 'catalog' })
 const emit = defineEmits<{
   cancel: []
-  select: [selection: { accountId: string; rootId: string; rootPath: string; rootName: string }]
+  select: [selection: DirectorySelection]
 }>()
-const accountId = ref('')
-const trail = ref([{ id: '0', name: '根目录', path: '/' }])
-const current = computed(() => trail.value[trail.value.length - 1])
-const folders = ref<FileItem[]>([])
-const loading = ref(false)
-const loaded = ref(false)
-const cached = ref(false)
-const hasMore = ref(false)
-const offlineReason = ref('')
-const error = ref('')
+const accountId = ref(props.initialAccountId || '')
+const browseAccountId = computed(() => props.accounts.some(account =>
+  account.id === accountId.value && (props.mode === 'catalog' || account.status === 'active'),
+) ? accountId.value : '')
+const {
+  navStack: trail, currentFolder: current, entries: folders, listing, loading, error, selection,
+  enterDirectory, goToBreadcrumb, refresh,
+} = useDirectoryBrowser(browseAccountId, {
+  rootName: '根目录',
+  selectEntries: files => files.filter(file => file.isDir),
+  listFiles: (id, directoryId) => electronApi.listFiles(id, directoryId, false),
+  inlineError: true,
+})
 const PAGE_SIZE = 40
 const page = ref(1)
 const visibleFolders = computed(() => folders.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE))
-let requestVersion = 0
-
-async function loadDirectory() {
-  const version = ++requestVersion
-  const account = accountId.value
-  const directory = current.value.id
-  folders.value = []
-  loaded.value = false
-  error.value = ''
-  page.value = 1
-  loading.value = !!account
-  if (!account) return
-  try {
-    const result = await electronApi.listFiles(account, directory, false)
-    if (version !== requestVersion) return
-    if (!result.success) throw new Error(result.error || '读取目录失败')
-    folders.value = (result.files as FileItem[]).filter(file => file.isDir)
-    cached.value = !!result.cached
-    hasMore.value = !!result.hasMore
-    offlineReason.value = result.offlineReason || ''
-    loaded.value = true
-  } catch (cause) {
-    if (version === requestVersion) error.value = cause instanceof Error ? cause.message : String(cause)
-  } finally {
-    if (version === requestVersion) loading.value = false
-  }
-}
-
-function enterFolder(folder: FileItem) {
-  trail.value.push({ id: folder.id, name: folder.name, path: folder.path || `${current.value.path.replace(/\/$/, '')}/${folder.name}` })
-  void loadDirectory()
-}
-
-function goBack(index: number) {
-  trail.value = trail.value.slice(0, index + 1)
-  void loadDirectory()
-}
+watch(listing, () => { page.value = 1 })
 
 function confirm() {
-  if (!loaded.value || loading.value || error.value || !accountId.value) return
-  emit('select', { accountId: accountId.value, rootId: current.value.id, rootPath: current.value.path, rootName: current.value.name })
+  if (!props.saving && selection.value) emit('select', selection.value)
 }
-
-watch(accountId, () => {
-  trail.value = [{ id: '0', name: '根目录', path: '/' }]
-  void loadDirectory()
-})
-onBeforeUnmount(() => { requestVersion++ })
 </script>
 
 <style scoped>

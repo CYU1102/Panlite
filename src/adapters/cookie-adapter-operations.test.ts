@@ -12,6 +12,20 @@ const reply = (body: unknown, status = 200) => network.fetch.mockResolvedValueOn
 
 beforeEach(() => network.fetch.mockReset())
 
+it('shares the in-flight UC membership response during an account refresh and fetches a new one next time', async () => {
+  const account: DriveAccount = { id: 'uc-fixture', platform: 'uc', nickname: 'fixture', loginType: 'cookie', credential: { cookies: 'session=fixture' }, status: 'active', createdAt: 0, updatedAt: 0 }
+  const adapter = new UcAdapter()
+  reply({ code: 0, data: { total_capacity: 345, use_capacity: 12, vip: true } })
+  const [quota, membership] = await Promise.all([adapter.getQuota(account), adapter.getMembership(account)])
+  expect(quota).toEqual({ used: 12, total: 345 })
+  expect(membership).toMatchObject({ known: true, isVip: true })
+  expect(network.fetch).toHaveBeenCalledOnce()
+
+  reply({ code: 0, data: { total_capacity: 345, use_capacity: 23 } })
+  expect(await adapter.getQuota(account)).toEqual({ used: 23, total: 345 })
+  expect(network.fetch).toHaveBeenCalledTimes(2)
+})
+
 describe.each([
   ['quark', () => new QuarkAdapter()], ['uc', () => new UcAdapter()],
 ] as const)('%s actual cookie adapter operations', (platform, createAdapter) => {
@@ -39,8 +53,42 @@ describe.each([
     reply({ code: 0, data: {} })
     await expect(createAdapter()[method](account, '0')).rejects.toThrow(/列表.*无效/)
   })
+  it.each(['listFiles', 'searchFiles'] as const)('%s refuses duplicate pages masquerading as a complete total', async method => {
+    reply({ code: 0, data: { list: [file('a'), file('b')] }, metadata: { _total: 3 } })
+    reply({ code: 0, data: { list: [file('b')] }, metadata: { _total: 3 } })
+    await expect(createAdapter()[method](account, '0')).rejects.toThrow(/重复/)
+  })
+  it.each(['listFiles', 'searchFiles'] as const)('%s rejects a short page below the reported total', async method => {
+    reply({ code: 0, data: { list: [file('a')] }, metadata: { _total: 2 } })
+    await expect(createAdapter()[method](account, '0')).rejects.toThrow(/不完整/)
+    expect(network.fetch).toHaveBeenCalledOnce()
+  })
+  it.each(['listFiles', 'searchFiles'] as const)('%s remembers an earlier total when a later page omits metadata', async method => {
+    reply({ code: 0, data: { list: [file('a'), file('b')] }, metadata: { _total: 4 } })
+    reply({ code: 0, data: { list: [file('c')] } })
+    await expect(createAdapter()[method](account, '0')).rejects.toThrow(/不完整/)
+  })
+  it.each(['listFiles', 'searchFiles'] as const)('%s does not accept a changing total as a complete directory', async method => {
+    reply({ code: 0, data: { list: [file('a'), file('b')] }, metadata: { _total: 3 } })
+    reply({ code: 0, data: { list: [file('c'), file('d')] }, metadata: { _total: 4 } })
+    reply({ code: 0, data: { list: [] }, metadata: { _total: 4 } })
+    await expect(createAdapter()[method](account, '0')).rejects.toThrow(/发生变化/)
+  })
+  it.each(['listFiles', 'searchFiles'] as const)('%s accepts a valid final page without repeating the known total', async method => {
+    reply({ code: 0, data: { list: [file('a'), file('b')] }, metadata: { _total: 3 } })
+    reply({ code: 0, data: { list: [file('c')] } })
+    const result = await createAdapter()[method](account, '0')
+    expect((Array.isArray(result) ? result : result.files).map(item => item.id)).toEqual(['a', 'b', 'c'])
+  })
+  it.each(['listFiles', 'searchFiles'] as const)('%s treats a zero native total as unknown without dropping later entries', async method => {
+    reply({ code: 0, data: { list: [file('a'), file('b')] }, metadata: { _total: 0 } })
+    reply({ code: 0, data: { list: [file('c')] }, metadata: { _total: 0 } })
+    const result = await createAdapter()[method](account, '0')
+    expect((Array.isArray(result) ? result : result.files).map(item => item.id)).toEqual(['a', 'b', 'c'])
+  })
   it.each(['listFiles', 'searchFiles'] as const)('%s reports reaching the page bound rather than returning truncated success', async method => {
-    network.fetch.mockImplementation(async () => new Response(JSON.stringify({ code: 0, data: { list: [file('a'), file('b')] } })))
+    let page = 0
+    network.fetch.mockImplementation(async () => new Response(JSON.stringify({ code: 0, data: { list: [file(`a-${++page}`), file(`b-${page}`)] } })))
     await expect(createAdapter()[method](account, '0')).rejects.toThrow(/上限.*不完整/)
     expect(network.fetch).toHaveBeenCalledTimes(100)
   })

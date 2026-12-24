@@ -39,6 +39,7 @@ export interface TaskTransitionResult {
   /** Human-readable reason for a rejected event. */
   readonly reason?: string
 }
+
 const TASK_STATUSES: readonly TaskStatus[] = [
   'pending',
   'running',

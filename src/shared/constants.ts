@@ -26,11 +26,6 @@ export const IPC_CHANNELS = {
   FILE_PREVIEW_CLEANUP: 'file-preview:cleanup',
 
   // Global search
-  GLOBAL_SEARCH: 'global-search:execute',
-  GLOBAL_SEARCH_HISTORY: 'global-search:history',
-  SAVED_SEARCH_LIST: 'saved-search:list',
-  SAVED_SEARCH_SAVE: 'saved-search:save',
-  SAVED_SEARCH_DELETE: 'saved-search:delete',
 
   // Batch operations (task-based)
   BATCH_RENAME: 'batch:rename',
@@ -144,7 +139,13 @@ export const IPC_CHANNELS = {
   LOGIN_UC: 'login:uc',
   LOGIN_XUNLEI: 'login:xunlei',
   LOGIN_XUNLEI_AUTO: 'login:xunlei-auto',
+  LOGIN_QR_START: 'login:qr-start',
+  LOGIN_QR_POLL: 'login:qr-poll',
+  LOGIN_QR_CANCEL: 'login:qr-cancel',
   LOGIN_WINDOW_RESULT: 'login:window-result',
+  LOGIN_INLINE_START: 'login:inline-start',
+  LOGIN_INLINE_STATUS: 'login:inline-status',
+  LOGIN_INLINE_CANCEL: 'login:inline-cancel',
 
   // System
   DIALOG_SAVE: 'dialog:save',
@@ -160,8 +161,10 @@ export const IPC_CHANNELS = {
   AI_IMPORT_FILES: 'ai:import-files',
   AI_DOCUMENT_LIST: 'ai:document-list',
   AI_DOCUMENT_DELETE: 'ai:document-delete',
+  AI_DOCUMENT_DELETE_BATCH: 'ai:document-delete-batch',
   AI_DOCUMENT_REINDEX: 'ai:document-reindex',
   AI_TASK_LIST: 'ai:task-list',
+  AI_TASK_CLEAR_HISTORY: 'ai:task-clear-history',
   AI_TASK_UPDATED: 'ai:task-updated',
   CLIPBOARD_SHARE_DETECTED: 'clipboard:share-detected',
   CLIPBOARD_MONITOR_GET: 'clipboard:monitor-get',

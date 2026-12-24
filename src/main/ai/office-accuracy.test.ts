@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createWriteStream, mkdtempSync, rmSync } from 'node:fs'
+import { createWriteStream, mkdtempSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseAiDocument } from './document-parser'
@@ -10,7 +11,11 @@ vi.mock('./processing-policy', () => ({ getAiProcessingPolicy: () => ({ allowMod
 
 const directories: string[] = []
 beforeEach(() => vi.clearAllMocks())
-afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }) })
+afterEach(async () => {
+  for (const directory of directories.splice(0)) {
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
 
 async function fixture(extension: string, entries: Record<string, string>): Promise<string> {
   const directory = mkdtempSync(join(tmpdir(), 'panlite-office-accuracy-'))
@@ -18,7 +23,8 @@ async function fixture(extension: string, entries: Record<string, string>): Prom
   const filePath = join(directory, `fixture.${extension}`)
   await new Promise<void>((resolve, reject) => {
     const output = createWriteStream(filePath)
-    const zip = require('archiver')('zip')
+    const { ZipArchive } = require('archiver')
+    const zip = new ZipArchive()
     output.on('close', resolve)
     output.on('error', reject)
     zip.on('error', reject)

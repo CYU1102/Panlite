@@ -23,6 +23,10 @@ export interface AiStoredChunk extends AiIndexChunk {
   embedding?: number[]
 }
 
+/** A fresh iterator for each pass lets SQLite stream a complete library while
+ * keeping only the best few chunks in JavaScript memory. */
+export type AiChunkSource = () => Iterable<AiStoredChunk>
+
 function findChunkEnd(text: string, start: number): number {
   const hardEnd = Math.min(text.length, start + CHUNK_SIZE)
   if (hardEnd === text.length) return hardEnd
@@ -118,9 +122,13 @@ function resultLimit(limit: number, length: number): number {
   return Number.isFinite(limit) ? Math.min(length, Math.max(0, Math.floor(limit))) : 0
 }
 
+const OUTPUT_FORMAT_CONSTRAINT_PATTERN = /(?<!第\s*)(?:\d+\s*(?:个?字|词|句话)(?:以内|之内|左右|以下|以上|上下)?|\d+\s*(?:句|段|条|点|项)(?:以内|之内|左右|以下|以上))|(?:总结|概括|归纳|提炼|整理|列出|分成|拆成|写成|压缩|精简|控制|浓缩|分为|用)\s*(?:成|为|到|在)?\s*\d+\s*(?:个?字|句|句话|条|点|项|段|个要点|个重点|个结论|条要点|条结论)|\b(?:within|under|in|to|max|maximum|limit(?:ed)?\s+to)\s+\d+\s+(?:words?|characters?|chars?|sentences?|lines?|bullet\s+points?|points?|items?)\b|\b\d+\s+(?:words?|characters?|chars?|sentences?|bullet\s+points?)\s+(?:or\s+less|max|maximum|limit)\b/gi
+
 function queryAnchorIndexes(query: string, terms: string[]): number[] {
   const comparison = /(?:大于|小于|超过|低于|高于|至少|至多|不超过|不少于|多于|少于|[<>]|\b(?:over|under|above|below|between|greater|less|more|least|most)\b)/i.test(query)
-  return terms.map((term, index) => /\d/.test(term) && (!comparison || /[a-z]/.test(term)) ? index : -1).filter(index => index >= 0)
+  // 剥离输出字数/条数等格式约束，避免“请精简到 50 字以内”被误当成原文必须包含的事实数字锚点
+  const factTokens = new Set(asciiTokens(query.toLowerCase().replace(OUTPUT_FORMAT_CONSTRAINT_PATTERN, ' ')))
+  return terms.map((term, index) => /\d/.test(term) && factTokens.has(term) && (!comparison || /[a-z]/.test(term)) ? index : -1).filter(index => index >= 0)
 }
 
 function countOccurrences(haystack: string, needle: string): number {
@@ -133,10 +141,45 @@ function countOccurrences(haystack: string, needle: string): number {
   return count
 }
 
+function splitSubQueries(query: string): string[] {
+  const parts = query.split(/[？?；;\n]+/).map(part => part.trim()).filter(part => {
+    if (!part) return false
+    const stripped = part
+      .replace(OUTPUT_FORMAT_CONSTRAINT_PATTERN, ' ')
+      .replace(/(?:请|帮我|给我|精简|压缩|控制|回答|回复|输出|总结|概括|说明|一下|到|在|用|answer|reply|respond|briefly)/gi, ' ')
+    return queryTerms(stripped).length > 0
+  })
+  return parts.length > 1 ? parts.slice(0, 6) : []
+}
+
+function mergeRankedChunks(lists: AiStoredChunk[][], limit: number): AiStoredChunk[] {
+  const seen = new Set<string>()
+  const merged: AiStoredChunk[] = []
+  let round = 0
+  while (merged.length < limit) {
+    let added = false
+    for (const list of lists) {
+      const chunk = list[round]
+      if (!chunk) continue
+      added = true
+      if (!seen.has(chunk.id)) {
+        seen.add(chunk.id)
+        merged.push(chunk)
+        if (merged.length >= limit) break
+      }
+    }
+    if (!added) break
+    round++
+  }
+  return merged
+}
+
 export function rankDocumentChunks(chunks: AiStoredChunk[], query: string, limit = 8): AiStoredChunk[] {
   limit = resultLimit(limit, chunks.length)
   if (!limit) return []
   if (isDocumentSummaryQuery(query)) return sampleDocumentChunks(chunks, limit)
+  const subQueries = splitSubQueries(query)
+  if (subQueries.length > 1) return mergeRankedChunks(subQueries.map(sub => rankDocumentChunks(chunks, sub, limit)), limit)
   const terms = queryTerms(query)
   const indexed = chunks.map(chunk => ({ chunk, counts: termCounts(chunk.content.toLowerCase(), terms), titleCounts: termCounts(chunk.documentName.toLowerCase(), terms) }))
   const weights = terms.map((_, index) => Math.log(1 + (chunks.length + 1) / (1 + indexed.filter(item => item.counts[index] > 0).length)))
@@ -176,6 +219,8 @@ export function rankDocumentChunksHybrid(chunks: AiStoredChunk[], query: string,
   limit = resultLimit(limit, chunks.length)
   if (!limit) return []
   if (isDocumentSummaryQuery(query)) return sampleDocumentChunks(chunks, limit)
+  const subQueries = splitSubQueries(query)
+  if (subQueries.length > 1) return mergeRankedChunks(subQueries.map(sub => rankDocumentChunksHybrid(chunks, sub, queryEmbedding, limit)), limit)
   const terms = queryTerms(query)
   const anchors = queryAnchorIndexes(query, terms).map(index => terms[index])
   if (anchors.length) {
@@ -197,6 +242,73 @@ export function rankDocumentChunksHybrid(chunks: AiStoredChunk[], query: string,
     return { chunk, score: semantic * 0.62 + keyword * 0.38, index }
   }).sort((left, right) => right.score - left.score || left.index - right.index)
     .filter(item => item.score > 0).slice(0, limit).map(item => item.chunk)
+}
+
+/** Same global lexical weights and hybrid rank fusion as the array retriever,
+ * without an arbitrary candidate cutoff or materializing the whole library. */
+export function rankDocumentChunkSource(source: AiChunkSource, query: string, queryEmbedding: number[] | null, limit = 8): AiStoredChunk[] {
+  if (!Number.isFinite(limit) || limit <= 0) return []
+  limit = Math.floor(limit)
+  const summary = isDocumentSummaryQuery(query)
+  if (!summary) {
+    const subQueries = splitSubQueries(query)
+    if (subQueries.length > 1) return mergeRankedChunks(subQueries.map(sub => rankDocumentChunkSource(source, sub, queryEmbedding, limit)), limit)
+  }
+  const terms = queryTerms(query)
+  const anchors = queryAnchorIndexes(query, terms)
+  const frequencies = terms.map(() => 0)
+  let count = 0, compatibleEmbedding = false
+  const evidence = (chunk: AiStoredChunk) => {
+    const counts = termCounts(chunk.content.toLowerCase(), terms)
+    const titleCounts = termCounts(chunk.documentName.toLowerCase(), terms)
+    return anchors.some(index => !counts[index] && !titleCounts[index]) ? undefined : { counts, titleCounts }
+  }
+  for (const chunk of source()) {
+    if (summary) { count++; continue }
+    const item = evidence(chunk)
+    if (!item) continue
+    count++
+    item.counts.forEach((frequency, index) => { if (frequency) frequencies[index]++ })
+    if (queryEmbedding?.length && chunk.embedding?.length === queryEmbedding.length) compatibleEmbedding = true
+  }
+  limit = Math.min(limit, count)
+  if (!limit) return []
+  if (summary) {
+    const positions = new Set(limit === 1 ? [0] : Array.from({ length: limit }, (_, index) => Math.round(index * (count - 1) / (limit - 1))))
+    const sampled: AiStoredChunk[] = []
+    let index = 0
+    for (const chunk of source()) if (positions.has(index++)) sampled.push(chunk)
+    return sampled
+  }
+
+  type Ranked = { chunk: AiStoredChunk; score: number; index: number }
+  const keep = (best: Ranked[], item: Ranked, maximum: number) => {
+    if (!(item.score > 0) || (best.length === maximum && item.score <= best[best.length - 1].score)) return
+    best.push(item)
+    best.sort((left, right) => right.score - left.score || left.index - right.index)
+    if (best.length > maximum) best.pop()
+  }
+  const weights = frequencies.map(frequency => Math.log(1 + (count + 1) / (1 + frequency)))
+  const lexical: Ranked[] = []
+  const lexicalLimit = compatibleEmbedding ? Math.min(count, Math.max(limit * 8, 64)) : limit
+  let index = 0
+  for (const chunk of source()) {
+    const item = evidence(chunk)
+    if (!item) continue
+    let score = item.counts.reduce((sum, frequency, term) => sum + (frequency ? weights[term] * (1 + Math.log(frequency)) : 0), 0)
+    if (score) score += item.titleCounts.reduce((sum, frequency, term) => sum + (frequency ? weights[term] * 0.2 : 0), 0)
+    keep(lexical, { chunk, score, index: index++ }, lexicalLimit)
+  }
+  if (!compatibleEmbedding) return lexical.map(item => item.chunk)
+  const lexicalRank = new Map(lexical.map(({ chunk }, rank) => [chunk.id, 1 - rank / Math.max(1, lexical.length)]))
+  const best: Ranked[] = []
+  index = 0
+  for (const chunk of source()) {
+    if (!evidence(chunk)) continue
+    const semantic = chunk.embedding ? Math.max(0, cosineSimilarity(chunk.embedding, queryEmbedding!)) : 0
+    keep(best, { chunk, score: semantic * 0.62 + (lexicalRank.get(chunk.id) || 0) * 0.38, index: index++ }, limit)
+  }
+  return best.map(item => item.chunk)
 }
 
 /** Return an exact source substring near the query evidence; preserve table tabs and line breaks. */

@@ -1,16 +1,16 @@
 <template>
   <div class="catalog-page">
-    <header class="page-header panel">
+    <header class="page-header panel pl-page-heading">
       <div class="header-icon"><Library :size="23" /></div>
-      <div class="header-copy"><h1>统一文件目录</h1><p>搜索已索引的跨盘文件，离线也能查找位置。</p></div>
+      <div class="header-copy"><h1>本地文件目录</h1><p>扫描常用网盘目录建立本地索引，断网也能快速查文件在哪。</p></div>
       <button type="button" class="button" @click="router.push('/global-search')"><Search :size="15" />在线搜索</button>
     </header>
 
-    <p class="local-note"><Info :size="15" /><span>{{ networkOnline ? '搜索只读取本地元数据，账号可用不代表远端连接已验证。' : '当前设备离线，仍可搜索已有索引；扫描和来源定位需要网络。' }} 索引可能滞后于网盘，移动、删除和迁移请在核对来源后进入文件管理。</span></p>
+    <p class="local-note"><Info :size="15" /><span>{{ networkOnline ? '搜索直接查本地索引，速度很快；网盘最新改动需重新扫描同步。' : '当前离线，仍可搜索本地索引；扫描或去网盘定位需要联网。' }} 要移动、删除或迁移文件，可点“去网盘定位”跳转文件管理。</span></p>
 
     <section class="panel scope-panel">
       <div class="section-heading">
-        <button type="button" class="section-toggle" :aria-expanded="showScopes" @click="showScopes = !showScopes"><ChevronDown :size="17" :class="{ collapsed: !showScopes }" /><strong>索引范围</strong><span>{{ scopes.length }} 个范围 · {{ runningCount }} 个扫描中</span></button>
+        <button type="button" class="section-toggle" :aria-expanded="showScopes" @click="showScopes = !showScopes"><ChevronDown :size="17" :class="{ collapsed: !showScopes }" /><strong>已扫描目录</strong><span>{{ scopes.length }} 个目录 · {{ runningCount }} 个扫描中</span></button>
         <button type="button" class="button" :disabled="accountsLoading" @click="showPicker = !showPicker; showScopes = true"><Plus :size="15" />添加目录</button>
       </div>
       <p v-if="accountsError" class="error-message" role="alert">{{ accountsError }} <button type="button" class="text-button" @click="loadAccounts">重新读取账号</button></p>
@@ -18,20 +18,20 @@
       <template v-if="showScopes">
         <CatalogScopePicker v-if="showPicker" :accounts="accounts" :saving="addingScope" @cancel="showPicker = false" @select="addScope" />
         <p v-if="scopeActionError" class="error-message" role="alert">{{ scopeActionError }}</p>
-        <div v-if="scopesLoading && !scopes.length" class="empty-state" role="status">正在读取索引范围…</div>
-        <div v-else-if="!scopes.length && !scopesError" class="empty-state"><FolderSearch :size="28" /><strong>从一个常用目录开始</strong><span>选择账号和目录后启动扫描。仅保存文件名、路径等元数据，不下载文件正文。</span><button v-if="!accountsLoading && !accounts.length" class="text-button" type="button" @click="router.push('/accounts')">前往添加网盘账号</button></div>
+        <div v-if="scopesLoading && !scopes.length" class="empty-state" role="status">正在读取扫描目录…</div>
+        <div v-else-if="!scopes.length && !scopesError" class="empty-state"><FolderSearch :size="28" /><strong>先添加一个常用目录</strong><span>选好账号和文件夹就能开始扫描。只在本地建文件索引，不会下载文件内容。</span><button v-if="!accountsLoading && !accounts.length" class="text-button" type="button" @click="router.push('/accounts')">前往添加网盘账号</button></div>
         <div v-else class="scope-list">
           <article v-for="scope in scopes" :key="scope.id" class="scope-row" :data-scope-id="scope.id">
             <div class="scope-summary"><strong>{{ scope.rootPath }}</strong><span>{{ scope.accountNickname }} · {{ PLATFORM_LABELS[scope.platform] }}</span></div>
-            <div class="scope-progress"><span class="badge" :class="statusTone(scope.status)">{{ STATUS_LABELS[scope.status] }}</span><span>已读 {{ scope.scannedDirectories }} 个目录 · 待处理 {{ scope.pendingDirectories }} · 失败 {{ scope.failedDirectories }} · {{ scope.entryCount.toLocaleString() }} 条索引</span><small>上次完整完成：{{ formatDate(scope.lastCompletedAt) }} · 状态更新：{{ formatDate(scope.updatedAt) }}</small><small v-if="scope.accountStatus !== 'active'" class="warning-text">{{ accountState(scope.accountStatus) }}</small></div>
+            <div class="scope-progress"><span class="badge" :class="statusTone(scope.status)">{{ STATUS_LABELS[scope.status] }}</span><span>已扫 {{ scope.scannedDirectories }} 个文件夹 · 待扫 {{ scope.pendingDirectories }} · 失败 {{ scope.failedDirectories }} · 共 {{ scope.entryCount.toLocaleString() }} 条索引</span><small>上次扫完：{{ formatDate(scope.lastCompletedAt) }} · 更新于：{{ formatDate(scope.updatedAt) }}</small><small v-if="scope.accountStatus !== 'active'" class="warning-text">{{ accountState(scope.accountStatus) }}</small></div>
             <div class="scope-actions">
               <button v-if="scope.status === 'running'" type="button" class="button" :disabled="scopeBusy.has(scope.id)" @click="scanAction(scope, 'pauseScan')">暂停</button>
               <button v-else-if="scope.status === 'paused' || scope.status === 'partial' || scope.status === 'error'" type="button" class="button" :disabled="scopeBusy.has(scope.id)" @click="scanAction(scope, 'resumeScan')">{{ scope.status === 'paused' ? '恢复' : '重试未完成目录' }}</button>
-              <button v-if="scope.status !== 'running'" type="button" class="button" :disabled="scopeBusy.has(scope.id)" @click="scanAction(scope, 'startScan')">{{ scope.status === 'idle' ? '启动扫描' : '重新扫描' }}</button>
-              <button type="button" class="text-button danger" :disabled="scopeBusy.has(scope.id) || scope.status === 'running'" @click="removeScopeTarget = removeScopeTarget === scope.id ? '' : scope.id">移除范围</button>
+              <button v-if="scope.status !== 'running'" type="button" class="button" :disabled="scopeBusy.has(scope.id)" @click="scanAction(scope, 'startScan')">{{ scope.status === 'idle' ? '开始扫描' : '重新扫描' }}</button>
+              <button type="button" class="text-button danger" :disabled="scopeBusy.has(scope.id) || scope.status === 'running'" @click="removeScopeTarget = removeScopeTarget === scope.id ? '' : scope.id">移除目录</button>
             </div>
-            <details v-if="scope.failures.length" class="scope-failures"><summary>{{ scope.failedDirectories }} 个目录读取失败，旧索引已保留</summary><p v-if="scope.failures.length < scope.failedDirectories">显示前 {{ scope.failures.length }} 条失败记录。</p><ul><li v-for="failure in scope.failures" :key="failure.directoryId"><strong>{{ failure.path }}</strong>：{{ failure.error }}</li></ul></details>
-            <div v-if="removeScopeTarget === scope.id" class="confirm-row"><span>移除此范围的扫描记录和不再被其他范围引用的索引；远端文件不受影响。</span><button class="button" type="button" :disabled="scopeBusy.has(scope.id)" @click="removeScopeTarget = ''">保留</button><button class="button danger" type="button" :disabled="scopeBusy.has(scope.id)" @click="removeScope(scope)">确认移除范围</button></div>
+            <details v-if="scope.failures.length" class="scope-failures"><summary>{{ scope.failedDirectories }} 个文件夹读取失败，已保留旧索引</summary><p v-if="scope.failures.length < scope.failedDirectories">显示前 {{ scope.failures.length }} 条失败记录。</p><ul><li v-for="failure in scope.failures" :key="failure.directoryId"><strong>{{ failure.path }}</strong>：{{ failure.error }}</li></ul></details>
+            <div v-if="removeScopeTarget === scope.id" class="confirm-row"><span>仅清除此目录的本地索引记录，不会删除网盘里的文件。</span><button class="button" type="button" :disabled="scopeBusy.has(scope.id)" @click="removeScopeTarget = ''">保留</button><button class="button danger" type="button" :disabled="scopeBusy.has(scope.id)" @click="removeScope(scope)">确认移除</button></div>
           </article>
         </div>
       </template>
@@ -41,14 +41,14 @@
       <div class="search-main"><label class="search-input"><Search :size="18" /><input v-model="filters.keyword" aria-label="文件名称" maxlength="256" placeholder="搜索文件名称，支持中文短词" /></label><button class="button primary" type="submit">搜索本地目录</button><button class="button" type="button" :aria-expanded="showFilters" @click="showFilters = !showFilters"><SlidersHorizontal :size="15" />筛选</button></div>
       <div v-if="showFilters" class="filter-grid">
         <label class="field">路径包含<input v-model="filters.path" aria-label="路径包含" maxlength="4096" placeholder="如 /项目/设计" /></label>
-        <label class="field">来源账号<select v-model="filters.accountId" aria-label="来源账号"><option value="">全部账号</option><option v-for="account in searchAccounts" :key="account.id" :value="account.id">{{ account.nickname }}</option></select></label>
+        <label class="field">网盘账号<select v-model="filters.accountId" aria-label="来源账号"><option value="">全部账号</option><option v-for="account in searchAccounts" :key="account.id" :value="account.id">{{ account.nickname }}</option></select></label>
         <label class="field">文件类型<select v-model="filters.fileType" aria-label="文件类型"><option value="">全部类型</option><option v-for="(name, type) in TYPE_LABELS" :key="type" :value="type">{{ name }}</option></select></label>
         <label class="field">标签包含<input v-model="filters.tags" aria-label="标签包含" list="catalog-tag-list" placeholder="多个标签用逗号分隔" /></label>
         <label class="field">最小大小（MB）<input v-model="filters.minSize" aria-label="最小大小" type="number" min="0" step="any" /></label>
         <label class="field">最大大小（MB）<input v-model="filters.maxSize" aria-label="最大大小" type="number" min="0" step="any" /></label>
         <label class="field">修改日期起<input v-model="filters.dateFrom" aria-label="修改日期起" type="date" /></label>
         <label class="field">修改日期止<input v-model="filters.dateTo" aria-label="修改日期止" type="date" /></label>
-        <label class="field">索引范围<select v-model="filters.scopeId" aria-label="索引范围"><option value="">全部范围</option><option v-for="scope in scopes" :key="scope.id" :value="scope.id">{{ scope.accountNickname }} · {{ scope.rootPath }}</option></select></label>
+        <label class="field">扫描目录<select v-model="filters.scopeId" aria-label="索引范围"><option value="">全部目录</option><option v-if="missingScope" :value="filters.scopeId" disabled>所选目录已移除</option><option v-for="scope in availableScopes" :key="scope.id" :value="scope.id">{{ scope.accountNickname }} · {{ scope.rootPath }}</option></select></label>
         <label class="field">排序<select v-model="filters.sort" aria-label="排序"><option value="updatedAt:desc">最近修改</option><option value="indexedAt:desc">最近索引</option><option value="name:asc">名称升序</option><option value="size:desc">文件从大到小</option><option value="path:asc">路径升序</option></select></label>
         <button class="text-button reset-filter" type="button" @click="resetFilters">重置筛选</button>
       </div>
@@ -57,22 +57,22 @@
     </form>
 
     <section class="panel results-panel">
-      <div class="collection-bar"><button type="button" class="collection-chip" :class="{ active: !activeCollection && !favoriteOnly }" @click="selectCollection('', false)">全部文件</button><button type="button" class="collection-chip" :class="{ active: favoriteOnly }" @click="selectCollection('', true)"><Star :size="14" />我的收藏</button><button v-for="collection in collections" :key="collection.id" type="button" class="collection-chip" :class="{ active: activeCollection === collection.id }" @click="selectCollection(collection.id, false)">{{ collection.name }}<small>{{ collection.entryCount }}</small></button><button type="button" class="text-button" @click="showCollectionManager = !showCollectionManager"><Plus :size="14" />管理集合</button></div>
+      <div class="collection-bar"><button type="button" class="collection-chip" :class="{ active: !activeCollection && !favoriteOnly }" @click="selectCollection('', false)">全部文件</button><button type="button" class="collection-chip" :class="{ active: favoriteOnly }" @click="selectCollection('', true)"><Star :size="14" />我的收藏</button><button v-for="collection in collections" :key="collection.id" type="button" class="collection-chip" :class="{ active: activeCollection === collection.id }" @click="selectCollection(collection.id, false)">{{ collection.name }}<small>{{ collection.entryCount }}</small></button><button type="button" class="text-button" @click="showCollectionManager = !showCollectionManager"><Plus :size="14" />管理分组</button></div>
       <div v-if="showCollectionManager" class="collection-manager">
-        <form class="collection-create" @submit.prevent="saveCollection"><label class="field">{{ editingCollectionId ? '重命名集合' : '新建虚拟集合' }}<input v-model="collectionName" aria-label="集合名称" maxlength="80" placeholder="例如：项目参考资料" :disabled="collectionSaving" /></label><button class="button" type="submit" :disabled="!collectionName.trim() || collectionSaving">{{ collectionSaving ? '正在保存…' : '保存集合' }}</button><button v-if="editingCollectionId" type="button" class="text-button" :disabled="collectionSaving" @click="editingCollectionId = ''; collectionName = ''">取消重命名</button></form>
-        <p class="muted">集合只保存本地引用，添加、移除成员不会移动远端文件。</p>
-        <div v-for="collection in collections" :key="collection.id" class="collection-manage-row"><span>{{ collection.name }}</span><button type="button" class="text-button" :disabled="collectionSaving || collectionBusy.has(collection.id)" @click="editingCollectionId = collection.id; collectionName = collection.name">重命名</button><button type="button" class="text-button danger" :disabled="collectionBusy.has(collection.id)" @click="removeCollectionTarget = collection.id">删除集合</button><template v-if="removeCollectionTarget === collection.id"><span class="muted">仅删除集合及其成员引用。</span><button class="button danger" type="button" :disabled="collectionBusy.has(collection.id)" @click="removeCollection(collection.id)">确认删除集合</button><button class="text-button" type="button" @click="removeCollectionTarget = ''">取消</button></template></div>
+        <form class="collection-create" @submit.prevent="saveCollection"><label class="field">{{ editingCollectionId ? '重命名分组' : '新建分组' }}<input v-model="collectionName" aria-label="集合名称" maxlength="80" placeholder="例如：项目参考资料" :disabled="collectionSaving" /></label><button class="button" type="submit" :disabled="!collectionName.trim() || collectionSaving">{{ collectionSaving ? '正在保存…' : '保存分组' }}</button><button v-if="editingCollectionId" type="button" class="text-button" :disabled="collectionSaving" @click="editingCollectionId = ''; collectionName = ''">取消重命名</button></form>
+        <p class="muted">分组只做本地归类，不会移动或修改网盘里的原文件。</p>
+        <div v-for="collection in collections" :key="collection.id" class="collection-manage-row"><span>{{ collection.name }}</span><button type="button" class="text-button" :disabled="collectionSaving || collectionBusy.has(collection.id)" @click="editingCollectionId = collection.id; collectionName = collection.name">重命名</button><button type="button" class="text-button danger" :disabled="collectionBusy.has(collection.id)" @click="removeCollectionTarget = collection.id">删除分组</button><template v-if="removeCollectionTarget === collection.id"><span class="muted">只删分组标签，不影响网盘文件。</span><button class="button danger" type="button" :disabled="collectionBusy.has(collection.id)" @click="removeCollection(collection.id)">确认删除</button><button class="text-button" type="button" @click="removeCollectionTarget = ''">取消</button></template></div>
       </div>
       <p v-if="collectionsError || tagsError" class="error-message" role="alert">{{ collectionsError || tagsError }} <button type="button" class="text-button" @click="loadMetadata">重试</button></p>
       <p v-if="collectionActionError" class="error-message" role="alert">{{ collectionActionError }}</p>
-      <div class="results-heading"><strong>{{ searching ? '正在查询…' : `${total.toLocaleString()} 个结果` }}</strong><span>按页读取 · 不包含文件正文</span><button type="button" class="text-button" :disabled="searching" @click="searchPage(page)">刷新结果</button></div>
+      <div class="results-heading"><strong>{{ searching ? '正在查询…' : `${total.toLocaleString()} 个结果` }}</strong><span>仅展示本地索引记录</span><button type="button" class="text-button" :disabled="searching" @click="searchPage(page)">刷新结果</button></div>
 
       <section v-if="selectedEntry" class="entry-editor" aria-label="编辑本地文件信息">
         <div class="editor-title"><strong>{{ selectedEntry.name }}</strong><button type="button" class="text-button" aria-label="关闭文件信息" @click="closeEditor"><X :size="16" /></button></div>
         <p class="editor-path">{{ selectedEntry.accountNickname }} · {{ selectedEntry.path }}</p>
         <div class="editor-forms">
           <form @submit.prevent="saveTags"><label class="field">本地标签<input v-model="tagsDraft" aria-label="本地标签" placeholder="用逗号分隔，例如：项目，待整理" :disabled="tagSaving" /></label><button class="button" type="submit" :disabled="tagSaving">{{ tagSaving ? '正在保存…' : '保存标签' }}</button></form>
-          <form @submit.prevent="saveEntryCollections"><fieldset :disabled="entryCollectionsSaving || !!collectionsError"><legend>所属虚拟集合</legend><label v-for="collection in collections" :key="collection.id" class="checkbox-label"><input v-model="entryCollectionDraft" type="checkbox" :value="collection.id" :aria-label="`加入${collection.name}`" />{{ collection.name }}</label><span v-if="!collections.length" class="muted">先使用“管理集合”创建集合。</span></fieldset><button class="button" type="submit" :disabled="entryCollectionsSaving || !!collectionsError || !collections.length">{{ entryCollectionsSaving ? '正在保存…' : '保存集合归属' }}</button></form>
+          <form @submit.prevent="saveEntryCollections"><fieldset :disabled="entryCollectionsSaving || !!collectionsError"><legend>加入分组</legend><label v-for="collection in collections" :key="collection.id" class="checkbox-label"><input v-model="entryCollectionDraft" type="checkbox" :value="collection.id" :aria-label="`加入${collection.name}`" />{{ collection.name }}</label><span v-if="!collections.length" class="muted">先点“管理分组”建一个分组。</span></fieldset><button class="button" type="submit" :disabled="entryCollectionsSaving || !!collectionsError || !collections.length">{{ entryCollectionsSaving ? '正在保存…' : '保存分组' }}</button></form>
         </div>
         <p v-if="editorError" class="error-message" role="alert">{{ editorError }}</p><p v-if="editorNotice" class="success-message" role="status">{{ editorNotice }}</p>
       </section>
@@ -88,7 +88,7 @@
             <td class="file-cell"><button class="file-name" type="button" @click="openEditor(entry)"><component :is="entry.isDir ? Folder : File" :size="17" /><strong>{{ entry.name }}</strong></button><div class="file-path" :title="entry.path">{{ entry.path }}</div><div class="file-source">{{ PLATFORM_LABELS[entry.platform] }} · {{ entry.accountNickname }} · {{ TYPE_LABELS[entry.fileType] }}</div><div v-if="entry.tags.length" class="tag-row"><span v-for="tag in entry.tags" :key="tag" class="tag">{{ tag }}</span></div></td>
             <td class="date-cell"><span>{{ entry.isDir ? '文件夹' : formatSize(entry.size) }}</span><small>{{ formatDate(entry.updatedAt) }}</small></td>
             <td class="index-cell"><span class="badge" :class="isStale(entry) ? 'warning' : 'neutral'">{{ isStale(entry) ? '索引待更新' : '本地索引' }}</span><small>{{ formatDate(entry.indexedAt) }}</small><small :class="{ 'warning-text': entry.accountStatus !== 'active' || !networkOnline }">{{ networkOnline ? accountState(entry.accountStatus) : '设备离线' }}</small></td>
-            <td class="locate-cell"><button type="button" class="text-button" :disabled="entryBusy.has(`locate:${entryKey(entry)}`) || entry.accountStatus === 'missing'" @click="locateEntry(entry)"><ExternalLink :size="14" />{{ entryBusy.has(`locate:${entryKey(entry)}`) ? '核对中…' : '核对并定位' }}</button></td>
+            <td class="locate-cell"><button type="button" class="text-button" :disabled="entryBusy.has(`locate:${entryKey(entry)}`) || entry.accountStatus === 'missing'" @click="locateEntry(entry)"><ExternalLink :size="14" />{{ entryBusy.has(`locate:${entryKey(entry)}`) ? '定位中…' : '去网盘定位' }}</button></td>
           </tr>
         </tbody></table>
       </div>
@@ -99,24 +99,31 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { ChevronDown, ExternalLink, File, Folder, FolderSearch, Info, Library, Plus, Search, SlidersHorizontal, Star, X } from 'lucide-vue-next'
 import { PLATFORM_LABELS } from '@shared/constants'
-import type { DriveAccount } from '@shared/types'
 import type { CatalogCollection, CatalogEntry, CatalogFileType, CatalogQuery, CatalogResult, CatalogScanStatus, CatalogScope, CatalogScopeInput } from '@shared/catalog'
 import { catalogApi } from '../api/catalog'
-import { electronApi } from '../api/ipc'
 import CatalogScopePicker from '../components/CatalogScopePicker.vue'
+import { useAccountStore } from '../stores/account'
+import { useCatalogPage } from '../composables/useCatalogPage'
+import { emptyCatalogScopeFilters, useCatalogScopes } from '../composables/useCatalogScopes'
+import { useLatestRequest } from '../composables/useLatestRequest'
 
 const router = useRouter()
 const STATUS_LABELS: Record<CatalogScanStatus, string> = { idle: '未开始', running: '扫描中', paused: '已暂停', completed: '已完成', partial: '部分失败', error: '扫描失败' }
 const TYPE_LABELS: Record<CatalogFileType, string> = { folder: '文件夹', video: '视频', audio: '音频', image: '图片', document: '文档', archive: '压缩包', other: '其他文件' }
-const accounts = ref<Omit<DriveAccount, 'credential'>[]>([])
-const accountsLoading = ref(false)
-const accountsError = ref('')
-const scopes = ref<CatalogScope[]>([])
-const scopesLoading = ref(false)
-const scopesError = ref('')
+const accountStore = useAccountStore()
+const { accounts, loading: accountsLoading, loadError: accountsError } = storeToRefs(accountStore)
+const emptyFilters = {
+  ...emptyCatalogScopeFilters,
+  keyword: '', path: '', tags: '', minSize: '', maxSize: '', dateFrom: '', dateTo: '', sort: 'updatedAt:desc',
+}
+const filters = reactive({ ...emptyFilters })
+const {
+  scopes, availableScopes, missingScope, scopeQuery, loading: scopesLoading, error: scopesError, loadScopes,
+} = useCatalogScopes(filters)
 const scopeActionError = ref('')
 const scopeBusy = reactive(new Set<string>())
 const showScopes = ref(true)
@@ -138,17 +145,13 @@ const removeCollectionTarget = ref('')
 const activeCollection = ref('')
 const favoriteOnly = ref(false)
 const networkOnline = ref(navigator.onLine)
-const filters = reactive({ keyword: '', path: '', accountId: '', fileType: '' as CatalogFileType | '', tags: '', minSize: '', maxSize: '', dateFrom: '', dateTo: '', scopeId: '', sort: 'updatedAt:desc' })
 const showFilters = ref(false)
 const filterError = ref('')
 const appliedQuery = ref<CatalogQuery>({ sortBy: 'updatedAt', sortOrder: 'desc' })
-const entries = ref<CatalogEntry[]>([])
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(50)
-const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
-const searching = ref(false)
-const searchError = ref('')
+const {
+  data: resultEntries, total, page, pageSize, pages: totalPages, loading: searching, error: searchError, load: loadSearchPage,
+} = useCatalogPage<CatalogEntry[]>(50)
+const entries = computed(() => resultEntries.value ?? [])
 const entryActionError = ref('')
 const entryBusy = reactive(new Set<string>())
 const selectedEntry = ref<CatalogEntry | null>(null)
@@ -164,12 +167,9 @@ const searchAccounts = computed(() => {
   return [...result.values()]
 })
 let alive = true
-let searchVersion = 0
-let scopesVersion = 0
 let metadataVersion = 0
-let accountsVersion = 0
 let editorVersion = 0
-let locationVersion = 0
+const locationRequest = useLatestRequest()
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 
 function failure(cause: unknown): string { return cause instanceof Error ? cause.message : String(cause) }
@@ -183,29 +183,11 @@ function statusTone(status: CatalogScanStatus): string { return status === 'comp
 function isStale(entry: CatalogEntry): boolean { return !entry.indexedAt || Date.now() - entry.indexedAt > 24 * 60 * 60 * 1000 || entry.accountStatus !== 'active' }
 
 async function loadAccounts() {
-  const version = ++accountsVersion
-  accountsLoading.value = true
   try {
-    const result = await electronApi.listAccounts()
-    if (!alive || version !== accountsVersion) return
-    if (!result.success) throw new Error(result.error || '读取账号失败')
-    accounts.value = result.accounts
-    accountsError.value = ''
-  } catch (cause) { if (alive && version === accountsVersion) accountsError.value = failure(cause) }
-  finally { if (alive && version === accountsVersion) accountsLoading.value = false }
-}
-
-async function loadScopes() {
-  const version = ++scopesVersion
-  scopesLoading.value = true
-  try {
-    const result = await catalogApi.listScopes()
-    if (!alive || version !== scopesVersion) return
-    requireSuccess(result)
-    scopes.value = result.scopes
-    scopesError.value = ''
-  } catch (cause) { if (alive && version === scopesVersion) scopesError.value = failure(cause) }
-  finally { if (alive && version === scopesVersion) scopesLoading.value = false }
+    await accountStore.fetchAccounts()
+  } catch {
+    // The account store exposes the error for the retry button.
+  }
 }
 
 async function loadMetadata() {
@@ -257,7 +239,7 @@ async function removeScope(scope: CatalogScope) {
     removeScopeTarget.value = ''
     if (filters.scopeId === scope.id) filters.scopeId = ''
     if (appliedQuery.value.scopeIds?.includes(scope.id)) appliedQuery.value = { ...appliedQuery.value, scopeIds: undefined }
-    closeEditor()
+    changeSearchContext()
     await Promise.allSettled([loadScopes(), loadMetadata(), searchPage(1)])
   } catch (cause) { if (alive) scopeActionError.value = failure(cause) }
   finally { scopeBusy.delete(scope.id) }
@@ -274,13 +256,13 @@ function applySearch() {
   const dateTo = filters.dateTo ? new Date(`${filters.dateTo}T23:59:59.999`).getTime() : undefined
   if ((dateFrom !== undefined && !Number.isFinite(dateFrom)) || (dateTo !== undefined && !Number.isFinite(dateTo)) || (dateFrom !== undefined && dateTo !== undefined && dateFrom > dateTo)) { filterError.value = '修改日期起不能晚于修改日期止。'; return }
   const [sortBy, sortOrder] = filters.sort.split(':') as [CatalogQuery['sortBy'], CatalogQuery['sortOrder']]
-  appliedQuery.value = { keyword: filters.keyword.trim() || undefined, path: filters.path.trim() || undefined, accountIds: filters.accountId ? [filters.accountId] : undefined, fileTypes: filters.fileType ? [filters.fileType] : undefined, tags: selectedTags, minSize: min, maxSize: max, dateFrom, dateTo, scopeIds: filters.scopeId ? [filters.scopeId] : undefined, sortBy, sortOrder }
-  closeEditor()
+  appliedQuery.value = { ...scopeQuery.value, keyword: filters.keyword.trim() || undefined, path: filters.path.trim() || undefined, tags: selectedTags, minSize: min, maxSize: max, dateFrom, dateTo, sortBy, sortOrder }
+  changeSearchContext()
   void searchPage(1)
 }
 
 function resetFilters() {
-  Object.assign(filters, { keyword: '', path: '', accountId: '', fileType: '', tags: '', minSize: '', maxSize: '', dateFrom: '', dateTo: '', scopeId: '', sort: 'updatedAt:desc' })
+  Object.assign(filters, emptyFilters)
   activeCollection.value = ''
   favoriteOnly.value = false
   applySearch()
@@ -289,27 +271,24 @@ function resetFilters() {
 function selectCollection(id: string, favorite: boolean) {
   activeCollection.value = id
   favoriteOnly.value = favorite
-  closeEditor()
+  changeSearchContext()
   void searchPage(1)
 }
 
-async function searchPage(target: number) {
-  const version = ++searchVersion
-  searching.value = true
-  searchError.value = ''
-  page.value = target
-  try {
-    const result = await catalogApi.search({ ...appliedQuery.value, collectionId: activeCollection.value || undefined, favorite: favoriteOnly.value || undefined, page: target, pageSize: pageSize.value })
-    if (!alive || version !== searchVersion) return
+function changeSearchContext() {
+  closeEditor()
+  locationRequest.invalidate()
+  entryActionError.value = ''
+}
+
+function searchPage(target: number) {
+  const query = { ...appliedQuery.value, collectionId: activeCollection.value || undefined, favorite: favoriteOnly.value || undefined }
+  if (target !== page.value) locationRequest.invalidate()
+  return loadSearchPage(target, async (page, pageSize) => {
+    const result = await catalogApi.search({ ...query, page, pageSize })
     requireSuccess(result)
-    total.value = result.total
-    const lastPage = Math.max(1, Math.ceil(result.total / pageSize.value))
-    if (target > lastPage) { await searchPage(lastPage); return }
-    entries.value = result.entries
-    page.value = result.page
-  } catch (cause) {
-    if (alive && version === searchVersion) { searchError.value = failure(cause); entries.value = []; total.value = 0 }
-  } finally { if (alive && version === searchVersion) searching.value = false }
+    return { data: result.entries, total: result.total, page: result.page }
+  })
 }
 
 async function saveCollection() {
@@ -335,7 +314,10 @@ async function removeCollection(id: string) {
     if (!alive) return
     removeCollectionTarget.value = ''
     if (editingCollectionId.value === id) { editingCollectionId.value = ''; collectionName.value = '' }
-    if (activeCollection.value === id) activeCollection.value = ''
+    if (activeCollection.value === id) {
+      activeCollection.value = ''
+      changeSearchContext()
+    }
     entryCollectionDraft.value = entryCollectionDraft.value.filter(value => value !== id)
     await Promise.allSettled([loadMetadata(), searchPage(1)])
   } catch (cause) { if (alive) collectionActionError.value = failure(cause) }
@@ -406,25 +388,25 @@ async function toggleFavorite(entry: CatalogEntry) {
 async function locateEntry(entry: CatalogEntry) {
   const key = `locate:${entryKey(entry)}`
   if (entryBusy.has(key)) return
-  const version = ++locationVersion
+  const version = locationRequest.start()
   entryBusy.add(key)
   entryActionError.value = ''
   try {
     const result = await catalogApi.resolveEntry({ accountId: entry.accountId, fileId: entry.fileId })
     requireSuccess(result)
-    if (!alive || version !== locationVersion) return
+    if (!locationRequest.isCurrent(version)) return
     await router.push({ path: '/files', query: { accountId: result.entry.accountId, parentId: result.entry.parentId, fileId: result.entry.fileId, path: result.entry.path, from: 'catalog' } })
-  } catch (cause) { if (alive && version === locationVersion) entryActionError.value = `无法确认 ${entry.name} 的远端位置：${failure(cause)}。请恢复连接或重新扫描后再操作。` }
+  } catch (cause) { if (locationRequest.isCurrent(version)) entryActionError.value = `无法确认 ${entry.name} 的远端位置：${failure(cause)}。请恢复连接或重新扫描后再操作。` }
   finally { entryBusy.delete(key) }
 }
 
 function updateNetwork() { networkOnline.value = navigator.onLine }
 async function pollScopes() {
   const before = JSON.stringify(scopes.value.map(scope => [scope.id, scope.status, scope.entryCount, scope.updatedAt]))
-  await loadScopes()
+  const updated = await loadScopes()
   if (!alive) return
   const after = JSON.stringify(scopes.value.map(scope => [scope.id, scope.status, scope.entryCount, scope.updatedAt]))
-  if (before !== after && !searching.value) await searchPage(page.value)
+  if (updated && before !== after) await searchPage(page.value)
   if (alive) pollTimer = setTimeout(pollScopes, 5000)
 }
 
@@ -435,7 +417,7 @@ onMounted(async () => {
   if (alive) pollTimer = setTimeout(pollScopes, 5000)
 })
 onBeforeUnmount(() => {
-  alive = false; searchVersion++; scopesVersion++; metadataVersion++; accountsVersion++; editorVersion++; locationVersion++
+  alive = false
   clearTimeout(pollTimer)
   window.removeEventListener('online', updateNetwork)
   window.removeEventListener('offline', updateNetwork)

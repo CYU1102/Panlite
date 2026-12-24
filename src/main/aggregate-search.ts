@@ -4,10 +4,11 @@
  */
 
 import { getActiveSearchSources, getActiveCrawlerSources, getActiveTgChannels, getActiveKkSources } from './db'
-import { searchCrawlerSource, type CrawlerSourceConfig } from './crawler-engine'
-import { searchTgChannel, type TgChannelConfig } from './tg-crawler'
-import { searchKk, type KkSearchConfig } from './kk-crawler'
+import { searchCrawlerSource } from './crawler-engine'
+import { searchTgChannel } from './tg-crawler'
+import { searchKk } from './kk-crawler'
 import { searchWithBrowser } from './browser-crawler'
+import { dbCrawlerSourceToConfig, dbKkSourceToConfig, dbTgChannelToConfig } from './search-source-config'
 import { searchApi } from './search-engine'
 import log from 'electron-log'
 
@@ -77,12 +78,7 @@ export async function aggregateSearch(keyword: string): Promise<AggregateSearchR
         const results: AggregateSearchResult[] = []
         for (const s of crawlerCfgs) {
           try {
-            const config: CrawlerSourceConfig = {
-              name: s.name, url: s.url, platform: s.platform,
-              maxCount: s.max_count, weight: s.weight, status: s.status,
-              htmlItem: s.html_item, htmlTitle: s.html_title,
-              htmlUrl: s.html_url, htmlUrl2: s.html_url2, htmlType: s.html_type,
-            }
+            const config = dbCrawlerSourceToConfig(s)
             const items = await searchCrawlerSource(config, keyword)
             for (const item of items) {
               results.push({ title: item.title, url: item.url, password: item.password, platform: item.platform || s.platform, source: s.name })
@@ -104,10 +100,7 @@ export async function aggregateSearch(keyword: string): Promise<AggregateSearchR
         const results: AggregateSearchResult[] = []
         for (const ch of tgChannels) {
           try {
-            const config: TgChannelConfig = {
-              name: ch.name, channel: ch.channel, platform: ch.platform,
-              maxCount: ch.max_count, weight: ch.weight, status: ch.status,
-            }
+            const config = dbTgChannelToConfig(ch)
             const items = await searchTgChannel(config, keyword)
             for (const item of items) {
               results.push({ title: item.title, url: item.url, password: item.password, platform: item.platform || ch.platform, source: `TG: ${ch.name}` })
@@ -129,10 +122,7 @@ export async function aggregateSearch(keyword: string): Promise<AggregateSearchR
         const results: AggregateSearchResult[] = []
         for (const s of kkSources) {
           try {
-            const config: KkSearchConfig = {
-              name: s.name, platform: s.platform, apiType: s.api_type,
-              maxCount: s.max_count, weight: s.weight, status: s.status,
-            }
+            const config = dbKkSourceToConfig(s)
             const items = await searchKk(config, keyword)
             for (const item of items) {
               results.push({ title: item.title, url: item.url, password: item.password, platform: item.platform || s.platform, source: s.name })

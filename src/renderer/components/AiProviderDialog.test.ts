@@ -207,6 +207,19 @@ describe('AI provider configuration management', () => {
     expect(view.text()).not.toContain('有未保存的更改')
   })
 
+  it('retains fetched model options when editing name or picking a model, while clearing them on endpoint/key changes', async () => {
+    api.aiProviderListModels.mockResolvedValue({ success: true, models: ['gpt-4o', 'gpt-4o-mini', 'o3-mini'] })
+    const view = await render()
+    await view.get('button[title="从接口获取模型列表"]').trigger('click')
+    await flushPromises()
+    expect(view.get('select[aria-label="问答模型"]').findAll('option').map(item => item.attributes('value'))).toEqual(['gpt-4o', 'gpt-4o-mini', 'o3-mini'])
+    await view.get('input[placeholder="例如：日常模型"]').setValue('重命名后')
+    await view.get('select[aria-label="问答模型"]').setValue('gpt-4o-mini')
+    expect(view.get('select[aria-label="问答模型"]').findAll('option').map(item => item.attributes('value'))).toEqual(['gpt-4o', 'gpt-4o-mini', 'o3-mini'])
+    await view.get('input[aria-label="接口地址"]').setValue('https://other.invalid/v1')
+    expect(view.get('select[aria-label="问答模型"]').findAll('option').map(item => item.attributes('value'))).toEqual(['gpt-4o-mini'])
+  })
+
   it.each([
     ['anthropic', 'https://api.anthropic.com/v1'],
     ['gemini', 'https://generativelanguage.googleapis.com/v1beta'],

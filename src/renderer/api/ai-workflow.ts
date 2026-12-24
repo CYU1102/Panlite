@@ -7,6 +7,7 @@ export const aiWorkflowApi: AiWorkflowApi = {
   start: input => window.aiWorkflowAPI.start(plainIpcData(input)),
   resume: id => window.aiWorkflowAPI.resume(id),
   cancel: id => window.aiWorkflowAPI.cancel(id),
+  remove: id => window.aiWorkflowAPI.remove(id),
   export: (id, format) => window.aiWorkflowAPI.export(id, format),
   templates: () => window.aiWorkflowAPI.templates(),
   saveTemplate: input => window.aiWorkflowAPI.saveTemplate(plainIpcData(input)),

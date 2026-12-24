@@ -1,9 +1,10 @@
+import { dbCrawlerSourceToConfig, dbKkSourceToConfig, dbTgChannelToConfig } from './search-source-config'
 import { BrowserWindow } from 'electron'
 import type { SearchResultItem } from '../shared/types'
 import { getActiveSearchSources, getActiveTgChannels, getActiveCrawlerSources, getActiveKkSources, getSetting } from './db'
-import { searchTgChannel, type TgChannelConfig } from './tg-crawler'
-import { searchCrawlerSource, type CrawlerSourceConfig } from './crawler-engine'
-import { searchKk, type KkSearchConfig } from './kk-crawler'
+import { searchTgChannel } from './tg-crawler'
+import { searchCrawlerSource } from './crawler-engine'
+import { searchKk } from './kk-crawler'
 import { searchWithBrowser, type BrowserCrawlerSource } from './browser-crawler'
 import { encryptUrl } from './url-crypto'
 import { getCachedResults, setCachedResults, isProcessing, waitForResults, setProcessingLock, releaseProcessingLock } from './concurrency-control'
@@ -90,47 +91,6 @@ function isKeywordBlocked(keyword: string): boolean {
     return bannedKeywords.some(banned => keyword.includes(banned))
   } catch {
     return false
-  }
-}
-
-/** 将数据库TG频道配置转换为爬虫配置 */
-function dbTgChannelToConfig(channel: any): TgChannelConfig {
-  return {
-    name: channel.name,
-    channel: channel.channel,
-    platform: channel.platform,
-    maxCount: channel.max_count,
-    weight: channel.weight,
-    status: channel.status,
-  }
-}
-
-/** 将数据库爬虫源配置转换为爬虫配置 */
-function dbCrawlerSourceToConfig(source: any): CrawlerSourceConfig {
-  return {
-    name: source.name,
-    url: source.url,
-    platform: source.platform,
-    maxCount: source.max_count,
-    weight: source.weight,
-    status: source.status,
-    htmlItem: source.html_item,
-    htmlTitle: source.html_title,
-    htmlUrl: source.html_url,
-    htmlUrl2: source.html_url2,
-    htmlType: source.html_type,
-  }
-}
-
-/** 将数据库KK源配置转换为KK搜索配置 */
-function dbKkSourceToConfig(source: any): KkSearchConfig {
-  return {
-    name: source.name,
-    platform: source.platform,
-    apiType: source.api_type,
-    maxCount: source.max_count,
-    weight: source.weight,
-    status: source.status,
   }
 }
 
