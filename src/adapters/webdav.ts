@@ -510,6 +510,7 @@ export const webdavAdapter: DriveAdapter = {
         headers: {
           Authorization: ctx.auth,
           'Content-Type': 'application/octet-stream',
+          'Content-Length': String(total),
           ...(!options?.overwrite ? { 'If-None-Match': '*' } : {}),
         },
         body: Readable.toWeb(source.pipe(counter)) as unknown as BodyInit,

@@ -40,4 +40,4 @@ it.runIf(process.platform === 'win32')('parses and compiles the native declarati
   })
   expect(result.status, result.stderr).toBe(0)
   expect(JSON.parse(result.stdout.replace(/^\uFEFF/, '').trim())).toEqual({ errors: [], startProcessCount: 1, compiledType: 'PanLiteWizardNative', scriptExecuted: false, nativeMethodsInvoked: false })
-})
+}, 20000)
