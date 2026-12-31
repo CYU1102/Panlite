@@ -39,12 +39,12 @@ Get-Content .\dist\reports\install-smoke.json
 完整自动升级演练示例（只在上述一次性 VM 中执行，旧包放在 `release/` 之外，候选目录仍只能有一个安装包）：
 
 ```powershell
-npm run test:install -- -IsolatedMachine -BaselineInstaller C:\isolated\baseline\PanLite-Setup-0.2.2.exe -BaselineSha256 810297db7e0bbe788e1fffe3f48e40be2d583c2b8f45bc860cd0a180575f41bc -BaselineVersion 0.2.2
+npm run test:install -- -IsolatedMachine -BaselineInstaller C:\isolated\baseline\PanLite-Setup-0.2.3.exe -BaselineSha256 94275718df5f93672c0447ca61b21a3f1bfe35b8bf9c9514ee1a33980356a72c -BaselineVersion 0.2.3
 ```
 
 脚本先安装并启动旧版，以旧版实际数据库结构植入合成账号、设置、暂停任务、AI 文档和中文附件；停机备份整个隔离用户目录并逐文件校验。安装候选版后核对原行字段与附件字节，再卸载候选版、重装旧版、恢复离线备份，先校验恢复字节再启动旧版复核。凭据是无效合成标记，仅证明存储字节保留，不验证解密或登录。交互安装、正常用户目录的卸载行为、真实测试账号及平台读写仍需分别验收。
 
-Windows CI 默认从 `CYU1102/Panlite` 的 `v0.2.2` 读取上方固定 SHA-256 的旧包，每次执行自动升级/回滚；手动触发时可明确传入其他历史标签、精确 EXE 文件名及 SHA-256。基线下载、哈希、版本或数据核对失败均阻止通过，不能静默降级为只测试干净安装。
+Windows CI 默认从 `CYU1102/Panlite` 的 `v0.2.3` 读取上方固定 SHA-256 的旧包，每次执行自动升级和回滚。手动触发时可明确传入其他历史标签、精确 EXE 文件名及 SHA-256。基线下载、哈希、版本或数据核对失败均阻止通过。
 
 独立 `install-wizard` CI job 下载同次运行的候选包，先复核干净源码清单、版本与 EXE SHA-256，再执行 `scripts/smoke-install-wizard.ps1`。脚本只允许 GitHub 托管的一次性 Windows runner，不能在开发电脑运行；本地测试仅解析 AST 和编译原生声明，不调用窗口 API。它通过本次进程的控件通知推进非静默向导，核对安装目录、完成页取消自动运行、快捷方式目标、隐藏隔离启动、卸载注册项及默认 APPDATA 合成标记保留。无法读控件或推进时报告 unsupported 并失败，不降级成静默通过。报告归档为 `PanLite-windows-install-wizard`。
 

@@ -8,15 +8,15 @@ on:
       baseline_tag:
         description: 'Previous release tag for old-data upgrade/rollback'
         required: false
-        default: 'v0.2.2'
+        default: 'v0.2.3'
       baseline_asset:
         description: 'Exact previous installer filename (no wildcards)'
         required: false
-        default: 'PanLite-Setup-0.2.2.exe'
+        default: 'PanLite-Setup-0.2.3.exe'
       baseline_sha256:
         description: 'Expected SHA-256 of that previous installer'
         required: false
-        default: '810297db7e0bbe788e1fffe3f48e40be2d583c2b8f45bc860cd0a180575f41bc'
+        default: '94275718df5f93672c0447ca61b21a3f1bfe35b8bf9c9514ee1a33980356a72c'
 
 permissions:
   contents: read
@@ -161,9 +161,9 @@ jobs:
       - name: Download explicit previous-version baseline
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE_TAG: ${{ inputs.baseline_tag || 'v0.2.2' }}
-          BASELINE_ASSET: ${{ inputs.baseline_asset || 'PanLite-Setup-0.2.2.exe' }}
-          BASELINE_SHA256: ${{ inputs.baseline_sha256 || '810297db7e0bbe788e1fffe3f48e40be2d583c2b8f45bc860cd0a180575f41bc' }}
+          BASELINE_TAG: ${{ inputs.baseline_tag || 'v0.2.3' }}
+          BASELINE_ASSET: ${{ inputs.baseline_asset || 'PanLite-Setup-0.2.3.exe' }}
+          BASELINE_SHA256: ${{ inputs.baseline_sha256 || '94275718df5f93672c0447ca61b21a3f1bfe35b8bf9c9514ee1a33980356a72c' }}
         run: |
           if ($env:BASELINE_TAG -notmatch '^v\d+\.\d+\.\d+$' -or $env:BASELINE_ASSET -notmatch '^PanLite-Setup-\d+\.\d+\.\d+\.exe$' -or $env:BASELINE_SHA256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Supply an exact previous tag, installer filename and SHA-256 together.' }
           $baselineDirectory = Join-Path $env:RUNNER_TEMP 'panlite-upgrade-baseline'

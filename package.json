@@ -1,6 +1,6 @@
 {
   "name": "panlite",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "PanLite - 网盘管理工具",
   "license": "MIT",
   "main": "dist/main/main/index.js",
@@ -47,7 +47,7 @@
     "archiver": "^8.0.0",
     "better-sqlite3": "^13.2.0",
     "electron-updater": "6.8.11",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "node-7z": "^3.0.0",
     "node-unrar-js": "^2.0.2",
     "pdf2json": "^4.0.3",

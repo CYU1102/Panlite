@@ -15,6 +15,7 @@ import { performance } from 'node:perf_hooks'
 const BASELINE_SHA256 = '810297db7e0bbe788e1fffe3f48e40be2d583c2b8f45bc860cd0a180575f41bc'
 const BASELINE_REVISION = '0ed304fd1eb86d2e888349146a7d944330a0e0d9'
 const require = createRequire(import.meta.url)
+const CANDIDATE_VERSION = require('../package.json').version
 const optionNames = new Set(['baseline-installer', 'baseline-sha256', 'candidate-installer', 'candidate-sha256', 'candidate-manifest', 'output'])
 const protocol = Object.freeze({ version: 'release-startup-trace-v2', candidateTraceSchema: 1, rendererVisualTimingSchema: 1, warmupRoundsPerVersion: 2, measuredPairs: 20, pairOrder: 'AB for odd pairs, BA for even pairs', profile: 'new empty directory per launch', theme: 'light', windowWidth: 1280, launchTimeoutMs: 45000, osCache: 'not flushed', performanceThresholdGate: false })
 const traceEvents = ['prepare.start', 'prepare.complete', 'window.received', 'window.configured', 'load.finished', 'ready.query.start', 'ready.query.end', 'ready', 'visual.start', 'visual.end', 'delay.start', 'delay.end', 'capture.start', 'capture.end', 'png.encode.start', 'png.encode.end', 'png.write.start', 'png.write.end', 'report.write.start']
@@ -101,7 +102,7 @@ function statistics(values) {
 }
 
 function validateManifest(manifest, expectedRevision) {
-  assert(manifest.version === '0.2.3' && manifest.channel === 'windows-unsigned', 'Expected the unsigned 0.2.3 candidate manifest')
+  assert(manifest.version === CANDIDATE_VERSION && manifest.channel === 'windows-unsigned', `Expected the unsigned ${CANDIDATE_VERSION} candidate manifest`)
   assert(manifest.releaseEligibleSource === true && manifest.dirty === false && manifest.revision === expectedRevision, 'Candidate source must be the clean commit of this workflow run')
   assert(/^[a-f\d]{64}$/i.test(manifest.sourceSha256 ?? '') && /^[a-f\d]{64}$/i.test(manifest.lockfileSha256 ?? ''), 'Candidate manifest lacks source/lock hashes')
 }
@@ -160,7 +161,7 @@ function staticCheck() {
   assert.equal(plan.filter(item => item.phase === 'measured' && item.order === 1 && item.version === 'baseline').length, 10)
   assert.deepEqual(statistics([1, 2, 3, 4]), { count: 4, medianMs: 2.5, p95Ms: 4, maxMs: 4 })
   assert.equal(statistics(Array.from({ length: 20 }, (_, index) => index + 1)).p95Ms, 19)
-  const manifest = { version: '0.2.3', channel: 'windows-unsigned', releaseEligibleSource: true, dirty: false, revision: 'a'.repeat(40), sourceSha256: 'b'.repeat(64), lockfileSha256: 'c'.repeat(64) }
+  const manifest = { version: CANDIDATE_VERSION, channel: 'windows-unsigned', releaseEligibleSource: true, dirty: false, revision: 'a'.repeat(40), sourceSha256: 'b'.repeat(64), lockfileSha256: 'c'.repeat(64) }
   validateManifest(manifest, 'a'.repeat(40))
   assert.throws(() => validateManifest({ ...manifest, dirty: true }, 'a'.repeat(40)))
   assert.throws(() => validateManifest(manifest, 'd'.repeat(40)))
@@ -178,7 +179,7 @@ function staticCheck() {
   assert.throws(() => validateRendererVisualTiming({ ...visualTiming, firstFrame: null }))
   console.log(JSON.stringify({ staticCheck: 'passed', applicationLaunched: false, archiveExtracted: false, installerExecuted: false, baselineSha256: BASELINE_SHA256, protocol,
     requiredOptions: [...optionNames], extraction: 'Hosted runner full 7z.exe reads NSIS; npm 7zip-bin reads the inner 7z. No installation fallback.',
-    scope: 'Release-as-shipped descriptive observation. 0.2.2 benchmark shows its GUI and may resume an empty queue; 0.2.3 benchmark hides its window. Runtime/visibility differences are retained.' }, null, 2))
+    scope: `Release-as-shipped descriptive observation. 0.2.2 benchmark shows its GUI and may resume an empty queue; ${CANDIDATE_VERSION} benchmark hides its window. Runtime/visibility differences are retained.` }, null, 2))
 }
 
 function runArchiveTool(binary, args) {
@@ -214,7 +215,7 @@ async function extractPayload(installer, name, scratch, outerTool, innerTool) {
   const executable = join(application, 'PanLite.exe'), archive = join(application, 'resources/app.asar')
   const asar = require('@electron/asar')
   const pkg = JSON.parse(asar.extractFile(archive, 'package.json').toString('utf8'))
-  assert.equal(pkg.version, name === 'baseline' ? '0.2.2' : '0.2.3', 'Payload version does not match its role')
+  assert.equal(pkg.version, name === 'baseline' ? '0.2.2' : CANDIDATE_VERSION, 'Payload version does not match its role')
   return { executable, version: pkg.version, installerSha256: await fileHash(installer), executableSha256: await fileHash(executable), archiveSha256: await fileHash(archive), innerArchiveSha256: await fileHash(inner), memberCount: innerEntries.length }
 }
 
@@ -324,7 +325,7 @@ async function main(options) {
     ci: { repository: process.env.GITHUB_REPOSITORY, runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT, revision: process.env.GITHUB_SHA, runnerImage: process.env.ImageOS, runnerImageVersion: process.env.ImageVersion },
     environment: { platform: platform(), arch: arch(), release: release(), cpu: cpus()[0]?.model, logicalCpus: cpus().length, memoryBytes: totalmem(), harnessNode: process.version },
     sourceBinding: { baselineRelease: 'v0.2.2', baselineReleaseRevision: BASELINE_REVISION, baselineInstallerSha256: BASELINE_SHA256, candidateExpectedInstallerSha256: options['candidate-sha256'].toLowerCase(), candidateManifestSha256: digest(manifestBytes), candidateRevision: manifest.revision, candidateSourceSha256: manifest.sourceSha256, candidateLockfileSha256: manifest.lockfileSha256, sameWorkflowRunCandidateReceipt: 'Expected candidate installer SHA is supplied by the consuming job from this run\'s installation acceptance report; manifest revision must equal GITHUB_SHA.' },
-    configurationDifferences: { baseline: '0.2.2 benchmark creates a normal GUI in the disposable remote runner and calls queue recovery; every launch has a new empty profile with no accounts or queued work.', candidate: '0.2.3 benchmark creates a hidden window and skips queue/background startup.', bundledRuntime: 'Actual Electron/Node versions are preserved per sample; differing runtimes are part of the shipped releases.' },
+    configurationDifferences: { baseline: '0.2.2 benchmark creates a normal GUI in the disposable remote runner and calls queue recovery; every launch has a new empty profile with no accounts or queued work.', candidate: `${CANDIDATE_VERSION} benchmark creates a hidden window and skips queue/background startup.`, bundledRuntime: 'Actual Electron/Node versions are preserved per sample; differing runtimes are part of the shipped releases.' },
     samples: [], completed: false, temporaryDirectoryRemoved: false,
   }
   writeFileSync(join(output, 'protocol.json'), JSON.stringify({ ...report, plan: plannedRuns() }, null, 2) + '\n')
