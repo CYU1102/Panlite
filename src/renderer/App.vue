@@ -40,11 +40,11 @@
       </main>
 
       <footer class="statusbar-wrapper">
-        <StatusBar />
+        <StatusBar :locked="appLocked" />
       </footer>
     </div>
     <CommandPalette />
-    <AppLockOverlay />
+    <AppLockOverlay @lock-change="appLocked = $event" />
   </div>
 </template>
 
@@ -63,6 +63,7 @@ import { useAppStore } from './stores/app'
 
 const router = useRouter()
 const appStore = useAppStore()
+const appLocked = ref(false)
 const showTopBar = computed(() => router.currentRoute.value.path === '/files')
 const sidebarPreferenceKey = 'panlite:sidebar-collapsed'
 function readSidebarPreference() {

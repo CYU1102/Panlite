@@ -23,6 +23,7 @@
     </div>
 
     <div class="status-right">
+      <AppUpdateNotice :locked="locked" />
       <button
         v-if="appStore.activeTaskCount > 0"
         type="button"
@@ -58,6 +59,9 @@ import { Activity, CheckCircle2, Clock, Command, Folder, LayoutGrid, User } from
 import { useRoute } from 'vue-router'
 import { PAGE_LABELS } from '../navigation'
 import { useAppStore } from '../stores/app'
+import AppUpdateNotice from './AppUpdateNotice.vue'
+
+defineProps<{ locked?: boolean }>()
 
 const appStore = useAppStore()
 const route = useRoute()

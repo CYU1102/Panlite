@@ -13,11 +13,11 @@
 ## 2. 构建与核对产物
 
 1. 当前默认发行未签名 Windows 安装包，使用 `npm run pack`，输出到 `release/`；发布页面和验收记录注明未签名，不要求提供证书。
-2. `npm run pack:release` 仅用于以后可选的签名更新渠道。选用该渠道时才需按 `electron-builder.release.cjs` 配置证书与发布者，并通过对应签名校验；它不是默认未签名发行的必经入口。
+2. `npm run pack:release` 构建签名更新渠道的安装包。按 `electron-builder.release.cjs` 配置证书与发布者，通过签名校验，并在正式版本的发布页上传来自同一次构建的安装包、`latest.yml` 和 `.blockmap`。
 3. 检查包内主进程、渲染器、原生 SQLite 模块和启动日志；运行打包程序启动 smoke 与 `npm run size:report`，保留报告。
 4. 运行 `npm run release:notes` 生成与 `package.json` 当前版本对应的发布说明及本指南副本；运行 `npm run checksums` 生成 `release/SHA256SUMS.txt`。
-   随后运行 `node scripts/verify-checksums.mjs release` 验证清单中的每个实际文件。CI 同时交付 `latest.yml` 和 `.blockmap`，避免校验清单引用未上传的文件；这些文件的交付不启用未签名包的应用内更新。整包体积报告归档为 `dist/reports/package-size.txt`。
-5. 对默认未签名包核对 SHA-256、包内依赖和原生模块，将签名验证记为“不适用（未签名发行）”，保持依赖签名校验的应用内更新关闭。只有选用签名渠道才运行 `npm run release:verify`，并要求 `PANLITE_PUBLISHER_NAME` 与实际证书发布者一致。
+   随后运行 `node scripts/verify-checksums.mjs release` 验证清单中的每个实际文件。CI 同时交付 `latest.yml` 和 `.blockmap`。公开 API 限流时，普通版使用同一发行标签下 `latest.yml` 中的大小和 SHA-512 核对完整安装包。整包体积报告归档为 `dist/reports/package-size.txt`。
+5. 对默认未签名包核对 SHA-256、包内依赖和原生模块，将签名验证记为“不适用（未签名发行）”。新版验收覆盖应用内提醒、下载、校验、确认后打开安装向导，以及校验信息缺失时的发布页入口。签名渠道另跑 `npm run release:verify`，要求 `PANLITE_PUBLISHER_NAME` 与实际证书发布者一致。
 6. 发布前复核安装包、校验和、版本、发行说明及下载页面对应同一提交。macOS 使用独立 DMG 工作流，需另行完成平台验收、签名和公证。
 
 ## 3. 隔离 Windows 环境验收

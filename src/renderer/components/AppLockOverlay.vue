@@ -28,6 +28,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { LockKeyhole } from 'lucide-vue-next'
 import { electronApi } from '../api/ipc'
 
+const emit = defineEmits<{ lockChange: [locked: boolean] }>()
 const enabled = ref(false)
 const locked = ref(false)
 const password = ref('')
@@ -41,6 +42,7 @@ function applyState(state: unknown): void {
   const value = state as { enabled?: boolean; locked?: boolean }
   enabled.value = Boolean(value?.enabled)
   locked.value = Boolean(value?.locked)
+  emit('lockChange', enabled.value && locked.value)
   if (locked.value) nextTick(() => passwordInput.value?.focus())
 }
 

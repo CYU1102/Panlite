@@ -130,4 +130,6 @@ it('fails closed for absent publishers and mismatched update feeds', () => {
   expect(validUpdateFeed({ ...feed, publisherName: undefined }, 'Fixture')).toBe(false)
   expect(validUpdateFeed({ ...feed, publisherName: ['Someone else'] }, 'Fixture')).toBe(false)
   expect(validUpdateFeed({ ...feed, repo: 'Other' }, 'Fixture')).toBe(false)
+  expect(validUpdateFeed({ ...feed, host: 'example.test' }, 'Fixture')).toBe(false)
+  expect(validUpdateFeed({ ...feed, protocol: 'http' }, 'Fixture')).toBe(false)
 })

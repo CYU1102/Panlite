@@ -83,7 +83,7 @@ PanLite 将文件管理、批量分享、分享链接转存、任务队列和跨
 
 如 [GitHub Releases](https://github.com/CYU1102/Panlite/releases) 已发布经验证的版本，可下载对应安装包。当前 Windows 验证目标为 Windows 10/11 x64，NSIS 安装包产物名为 `PanLite-Setup-<版本>.exe`。仓库另有 macOS DMG 配置，但 macOS 构建、签名、公证和安装验收需要在独立发布流程中确认；不要据此推断每个版本都有 macOS 下载项。
 
-当前发行方式为未签名 Windows 安装包，使用 `npm run pack` 构建；不要求提供签名证书。发布前仍须完成 SHA-256、包内原生模块、隔离环境安装及升级/回滚验收，步骤见 [发布指南](docs/RELEASE.md)。当前需要签名验证的应用内更新保持关闭；以后采用签名更新渠道时再单独验收。
+未签名 Windows 安装包使用 `npm run pack` 构建。Windows 普通版会在应用运行期间检查 GitHub Releases，发现新版后显示居中提醒，也可以在「设置 → 关于与更新」手动检查。可在应用内下载安装包，校验后确认启动 Windows 安装程序。缺少校验信息时可打开官方发布页。签名渠道同时验证发布者。发布与验收步骤见 [发布指南](docs/RELEASE.md)。
 
 ### 环境要求
 

@@ -5,6 +5,7 @@ export interface AppUpdateState {
   version?: string
   percent?: number
   message?: string
+  releaseUrl?: string
 }
 export interface AppUpdateResult {
   success: boolean
@@ -24,5 +25,6 @@ export function validUpdateFeed(feed: unknown, publisher: string): boolean {
   const value = feed as Record<string, unknown>
   const names = Array.isArray(value.publisherName) ? value.publisherName : [value.publisherName]
   return value.provider === 'github' && value.owner === 'CYU1102' && value.repo === 'Panlite'
+    && (value.host ?? 'github.com') === 'github.com' && (value.protocol ?? 'https') === 'https' && value.private !== true
     && names.length === 1 && names[0] === publisher
 }

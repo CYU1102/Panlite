@@ -39,7 +39,10 @@ const ipcMain: IpcRegistrar = {
   },
 }
 
+let stopAppUpdateChecks: (() => void) | undefined
+
 export function cleanupIpcResources(): void {
+  stopAppUpdateChecks?.()
   setTaskListUpdateSender()
   void inlineLoginManager.dispose()
   disposeAutomationRules()
@@ -66,7 +69,7 @@ export function registerIpcHandlers(): void {
   })
   registerEmbeddedBrowserHandlers()
   registerSettingsIpcHandlers(ipcMain)
-  registerAppUpdateIpcHandlers(ipcMain)
+  stopAppUpdateChecks = registerAppUpdateIpcHandlers(ipcMain)
   registerSecurityIpcHandlers(ipcMain)
   registerAccountsIpcHandlers(ipcMain)
   registerInlineLoginIpcHandlers(ipcMain)

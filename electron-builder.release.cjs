@@ -8,9 +8,12 @@ if (!publisherName) {
 }
 
 const base = yaml.load(readFileSync(join(__dirname, 'electron-builder.yml'), 'utf8'))
+const feed = { provider: 'github', owner: 'CYU1102', repo: 'Panlite' }
 
 module.exports = {
   ...base,
+  publish: feed,
+  extraMetadata: { panliteUpdates: { ...feed, enabled: true, publisher: publisherName } },
   forceCodeSigning: true,
   afterSign: join(__dirname, 'scripts/verify-packaged-native.cjs'),
   win: {
